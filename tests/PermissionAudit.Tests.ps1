@@ -12,7 +12,7 @@ $Definitions = @{}
 foreach ($Function in $Ast.FindAll({
     param($Node)
     $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-    ($Node.Name -match 'PermissionAudit' -or $Node.Name -in @('Get-GraphCollection', 'Get-EntraRoleReportRows',
+    ($Node.Name -match 'PermissionAudit' -or $Node.Name -in @('Get-GraphCollection', 'Get-EntraRoleReportRows', 'Get-EntraRoleEligibilityReportRows',
         'Get-GraphRequestLogUri', 'Get-GraphConnectionDetails', 'ConvertTo-SafeExportRows', 'Write-AssignmentReportFile', 'Get-ReportDiagnosticsPath'))
 }, $true))
 {

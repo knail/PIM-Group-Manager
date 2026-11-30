@@ -5,7 +5,7 @@ $Ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [r
 if ($ParseErrors) { throw ($ParseErrors | Out-String) }
 $Names = @('Get-GraphCollection', 'Get-ReportGroups', 'Get-GroupReportInstances',
     'Test-CurrentReportInstance', 'New-AssignmentReportRow', 'Get-EligibleReportRows', 'Get-PermanentReportRows',
-    'Get-EntraRoleReportRows', 'Test-EntraRoleReportScope',
+    'Get-EntraRoleReportRows', 'Get-EntraRoleEligibilityReportRows', 'Test-EntraRoleReportScope',
     'Test-ReportAssignmentScope', 'Write-AssignmentReportFile', 'ConvertTo-EligibleMemberUPNs',
     'Get-ExistingPimGroup', 'Get-EntraUserByUpn', 'Add-PimEligibleMember', 'New-EligibleAssignmentSchedule',
     'Get-MemberRemovalPlan', 'Invoke-MemberRemoval', 'Invoke-MemberRemovalBatch',
@@ -119,9 +119,25 @@ $RoleAssignment.principalId = $Group.id
 $RoleAssignment.roleDefinition = $null
 try { @(Get-EntraRoleReportRows -Group $Group) | Out-Null; throw 'Missing role definition was accepted.' }
 catch { if ($_.Exception.Message -notmatch 'incomplete or mismatched') { throw } }
-Assert-True (Test-EntraRoleReportScope @{ Scopes = @('RoleManagement.Read.Directory') }) 'Directory role read permission should permit the report.'
+Assert-True (Test-EntraRoleReportScope @{ Scopes = @('RoleManagement.Read.Directory', 'RoleEligibilitySchedule.Read.Directory') }) 'Directory role and eligibility read permissions should permit the report.'
 Assert-True (Test-EntraRoleReportScope @{ Scopes = @('RoleManagement.ReadWrite.Directory') }) 'Directory role read-write permission should permit the report.'
+Assert-True (-not (Test-EntraRoleReportScope @{ Scopes = @('RoleManagement.Read.Directory') })) 'Active-role read permission alone must not permit eligible-role queries.'
 Assert-True (-not (Test-EntraRoleReportScope @{ Scopes = @('User.Read') })) 'Missing directory role permission should not permit the report.'
+
+$EligibilityRoleUri = "https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances?`$filter=$RoleFilter&`$expand=roleDefinition"
+$EligibilityNow = [datetimeoffset]::UtcNow
+$Script:Responses[$EligibilityRoleUri] = @{ value = @(
+    @{ id = 'eligible-current'; principalId = $Group.id; roleDefinitionId = 'eligible-role'; directoryScopeId = '/'; appScopeId = $null; roleDefinition = @{ displayName = 'Directory Reader' }; startDateTime = $EligibilityNow.AddDays(-1).ToString('o'); endDateTime = $EligibilityNow.AddDays(30).ToString('o') },
+    @{ id = 'eligible-future'; principalId = $Group.id; roleDefinitionId = 'future-role'; directoryScopeId = '/administrativeUnits/abc'; appScopeId = $null; roleDefinition = @{ displayName = 'Future role' }; startDateTime = $EligibilityNow.AddDays(1).ToString('o'); endDateTime = $EligibilityNow.AddDays(30).ToString('o') },
+    @{ id = 'eligible-expired'; principalId = $Group.id; roleDefinitionId = 'expired-role'; directoryScopeId = '/'; appScopeId = $null; roleDefinition = @{ displayName = 'Expired role' }; startDateTime = $EligibilityNow.AddDays(-30).ToString('o'); endDateTime = $EligibilityNow.AddDays(-1).ToString('o') }
+) }
+$EligibilityRows = @(Get-EntraRoleEligibilityReportRows -Group $Group)
+Assert-True ($EligibilityRows.Count -eq 3 -and
+    @($EligibilityRows | Where-Object { $_.Finding -eq 'Eligible directory role (activation required)' -and $_.RoleName -eq 'Directory Reader' }).Count -eq 1 -and
+    @($EligibilityRows | Where-Object { $_.Finding -eq 'Future directory role eligibility' }).Count -eq 1 -and
+    @($EligibilityRows | Where-Object { $_.Finding -eq 'Expired directory role eligibility' }).Count -eq 1) 'Eligible role report must show group roles and distinguish current, future, and expired eligibility.'
+$Script:Responses[$EligibilityRoleUri] = @{ value = @() }
+Assert-True (@(Get-EntraRoleEligibilityReportRows -Group $Group).Count -eq 0) 'A group without eligible directory roles should produce no findings.'
 
 $Filter = [uri]::EscapeDataString("groupId eq '$($Group.id)'")
 $EligibilityUri = "https://graph.microsoft.com/v1.0/identityGovernance/privilegedAccess/group/eligibilityScheduleInstances?`$filter=$Filter&`$expand=principal"
@@ -217,8 +233,12 @@ function Invoke-MgGraphRequest
 $Config = @{ AllowPermanentEligibleAssignments = $false; EligibleAssignmentDays = 365 }
 $User = @{ id = '33333333-3333-3333-3333-333333333333'; userPrincipalName = 'one@example.invalid' }
 Add-PimEligibleMember -GroupId $Group.id -UserPrincipalName 'one@example.invalid' -Configuration $Config -ScheduleInfo $Schedule -ResolvedUser $User
+$SubmittedStartUtc = [datetimeoffset]$Script:SubmittedBody.scheduleInfo.startDateTime
+$ExpectedStartUtc = [datetimeoffset]::Parse($Schedule.startDateTime)
+$SubmittedEndUtc = [datetimeoffset]$Script:SubmittedBody.scheduleInfo.expiration.endDateTime
+$ExpectedEndUtc = [datetimeoffset]::Parse($Schedule.expiration.endDateTime)
 Assert-True ($Script:SubmittedBody.accessId -eq 'member' -and $Script:SubmittedBody.action -eq 'AdminAssign' -and
-    $Script:SubmittedBody.scheduleInfo.startDateTime -eq $Schedule.startDateTime -and $Script:SubmittedBody.scheduleInfo.expiration.endDateTime -eq $Schedule.expiration.endDateTime) 'Eligible request must include the selected schedule and membership.'
+    $SubmittedStartUtc -eq $ExpectedStartUtc -and $SubmittedEndUtc -eq $ExpectedEndUtc) 'Eligible request must include the selected schedule and membership.'
 Add-PimEligibleMember -GroupId $Group.id -UserPrincipalName 'one@example.invalid' -Configuration $Config -ResolvedUser $User
 Assert-True ($Script:SubmittedBody.scheduleInfo.expiration.type -eq 'afterDateTime') 'Existing group creation must retain its default eligibility schedule.'
 
@@ -391,6 +411,12 @@ function Get-EntraRoleReportRows
     Invoke-LoggedGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments' | Out-Null
     return [pscustomobject]@{ GroupName = 'Test group'; GroupId = 'test-group'; Finding = 'Active Entra role'; RoleName = 'Global Reader'; RoleDefinitionId = 'role-1'; DirectoryScopeId = '/'; AppScopeId = ''; AssignmentId = 'assignment-1' }
 }
+function Get-EntraRoleEligibilityReportRows
+{
+    param($Group)
+    Invoke-LoggedGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances' | Out-Null
+    return [pscustomobject]@{ GroupName = 'Test group'; GroupId = 'test-group'; Finding = 'Eligible directory role (activation required)'; RoleName = 'Global Reader'; RoleDefinitionId = 'role-1'; DirectoryScopeId = '/'; AppScopeId = ''; AssignmentId = 'eligible-1'; StartUtc = '2026-01-01T00:00:00Z'; EndUtc = '2027-01-01T00:00:00Z' }
+}
 function Show-Message { param($Message, $Title, $Icon) $Script:ReportError = $Message }
 $Script:TestReportRow = [pscustomobject]@{ GroupName = 'Test group'; GroupId = 'test-group'; Finding = 'Example'; Access = 'member'; PrincipalName = 'Example user'; UserPrincipalName = 'example@example.invalid'; PrincipalId = 'test-user'; PrincipalType = 'User'; StartUtc = ''; EndUtc = '' }
 $Script:ReportGrid = New-Object System.Windows.Forms.DataGridView
@@ -405,7 +431,7 @@ $Script:ReportGroupBox = [pscustomobject]@{ Text = 'Test group' }
 $Script:ReportStatus = [pscustomobject]@{ Text = '' }
 $Script:ReportStatus | Add-Member ScriptMethod Refresh {}
 $Script:FailReport = $false
-$Script:TestReportContext = @{ Scopes = @($Script:ReportScope, 'RoleManagement.Read.Directory'); Account = 'report@example.invalid'; TenantId = 'report-tenant'; AuthType = 'Delegated'; Environment = 'Global' }
+$Script:TestReportContext = @{ Scopes = @($Script:ReportScope, 'RoleManagement.Read.Directory', 'RoleEligibilitySchedule.Read.Directory'); Account = 'report@example.invalid'; TenantId = 'report-tenant'; AuthType = 'Delegated'; Environment = 'Global' }
 try
 {
     foreach ($Case in @(
@@ -416,16 +442,21 @@ try
     {
         $Script:TestReportContext.Account = 'report@example.invalid'
         Invoke-AssignmentReport -Mode $Case.Mode
-        Assert-True (@($Script:ReportRows).Count -eq 1 -and $Script:ReportMode -eq $Case.Mode) "Completed report must retain its type with its results. $Script:ReportError"
+        $ExpectedRowCount = if ($Case.Mode -eq 'EntraRoles') { 2 } else { 1 }
+        Assert-True (@($Script:ReportRows).Count -eq $ExpectedRowCount -and $Script:ReportMode -eq $Case.Mode) "Completed report must retain its type with its results. $Script:ReportError"
         Assert-True ($Script:ReportGrid.Columns['RoleName'].Visible -eq ($Case.Mode -eq 'EntraRoles') -and $Script:ReportGrid.Columns['Access'].Visible -eq ($Case.Mode -ne 'EntraRoles')) 'Report columns must match the selected report.'
         if ($Case.Mode -eq 'EntraRoles')
         {
-            Assert-True ($Script:ReportGrid.Rows[0].Cells['RoleName'].Value -eq 'Global Reader' -and
+            Assert-True ($Script:ReportGrid.Columns['GroupName'].Visible -and -not $Script:ReportGrid.Columns['GroupId'].Visible -and
+                -not $Script:ReportGrid.Columns['Finding'].Visible -and -not $Script:ReportGrid.Columns['RoleDefinitionId'].Visible -and
+                $Script:ReportGrid.Rows[0].Cells['RoleName'].Value -eq 'Global Reader' -and
+                $Script:ReportGrid.Rows[1].Cells['RoleName'].Value -eq 'Global Reader' -and
                 $Script:ReportRows[0].DirectoryScopeId -eq '/' -and $Script:ReportRows[0].AssignmentId -eq 'assignment-1') 'Role grid and export rows must preserve the role and scope.'
         }
         $Script:TestReportContext.Account = 'changed@example.invalid'
         Assert-True ($Script:ReportDiagnostics.Connection.Account -eq 'report@example.invalid' -and
-            $Script:ReportDiagnostics.ApiRequests.Count -eq 1 -and -not $Script:CaptureReportApi) 'Each report must preserve its original connection and its own API trace, without previous-report requests.'
+            $Script:ReportDiagnostics.ApiRequests.Count -eq $(if ($Case.Mode -eq 'EntraRoles') { 2 } else { 1 }) -and
+            -not $Script:CaptureReportApi) 'Each report must preserve its original connection and its own API trace, without previous-report requests.'
         $Script:ExpectedReportSuffix = $Case.Suffix
         Export-AssignmentReport
     }

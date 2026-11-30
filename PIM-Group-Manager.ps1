@@ -307,13 +307,13 @@ ASSIGNMENTS
 
 1. Connect to Graph, then open Assignments. In One group, enter its exact display name or object ID and select Query one group.
 
-2. In All groups (read-only), select Query all eligible to scan all role-assignable groups for current eligible members and owners. Select Scan permanent active to inspect active member assignments and direct members. Select Query Entra roles for active directory roles assigned directly to these groups.
+2. In All groups (read-only), select Query all eligible to scan all role-assignable groups for current eligible members and owners. Select Scan permanent active to inspect active member assignments and direct members. Select Query Entra roles for active and eligible directory roles assigned directly to these groups.
 
 3. Review the results and optionally export them to Excel or CSV. Excel is the default when ImportExcel is installed. Results contain directory information; protect the exported file.
 
 - If the permanent scan needs additional permission, choose whether to reconnect and request consent. An administrator may need to grant it.
 
-- The Entra roles report requests RoleManagement.Read.Directory if needed. It shows provisioned active directory role assignments, not eligible or future role schedules, user-effective access, or Azure RBAC.
+- The Entra roles report requests RoleManagement.Read.Directory and RoleEligibilitySchedule.Read.Directory if needed. It shows active roles and returned eligible role schedules; future and expired eligibility are labeled separately. It does not evaluate user-effective access or Azure RBAC.
 
 - The all-groups eligible report omits principal ID and type. Query a group individually to see them.
 
@@ -1793,6 +1793,50 @@ function Get-EntraRoleReportRows
             DirectoryScopeId = [string]$Assignment.directoryScopeId
             AppScopeId = [string]$Assignment.appScopeId
             AssignmentId = [string]$Assignment.id
+            StartUtc = ''
+            EndUtc = ''
+        }
+    }
+}
+
+function Get-EntraRoleEligibilityReportRows
+{
+    param([Parameter(Mandatory = $true)]$Group)
+
+    $GroupId = [guid]::Empty
+    if (-not [guid]::TryParse([string]$Group.id, [ref]$GroupId)) { throw "Invalid group ID: $($Group.id)" }
+    $Filter = [uri]::EscapeDataString("principalId eq '$GroupId'")
+    $Uri = "https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances?`$filter=$Filter&`$expand=roleDefinition"
+    $Now = [datetimeoffset]::UtcNow
+    foreach ($Assignment in @(Get-GraphCollection -Uri $Uri))
+    {
+        if ($Assignment -isnot [System.Collections.IDictionary] -or
+            -not $Assignment.Contains('startDateTime') -or -not $Assignment.Contains('endDateTime') -or
+            [string]$Assignment.principalId -ne [string]$GroupId -or
+            [string]::IsNullOrWhiteSpace([string]$Assignment.id) -or
+            [string]::IsNullOrWhiteSpace([string]$Assignment.roleDefinitionId) -or
+            [string]::IsNullOrWhiteSpace([string]$Assignment.roleDefinition.displayName))
+        {
+            throw "Graph returned an incomplete or mismatched directory role eligibility for group $GroupId."
+        }
+        $Scope = if ($Assignment.directoryScopeId) { [string]$Assignment.directoryScopeId } else { [string]$Assignment.appScopeId }
+        if ([string]::IsNullOrWhiteSpace($Scope)) { throw "Directory role eligibility has no scope for group $GroupId." }
+        $StartDate = if ($Assignment.startDateTime) { [datetimeoffset]::Parse([string]$Assignment.startDateTime) } else { $null }
+        $EndDate = if ($Assignment.endDateTime) { [datetimeoffset]::Parse([string]$Assignment.endDateTime) } else { $null }
+        $Finding = 'Eligible directory role (activation required)'
+        if ($StartDate -and $StartDate -gt $Now) { $Finding = 'Future directory role eligibility' }
+        if ($EndDate -and $EndDate -le $Now) { $Finding = 'Expired directory role eligibility' }
+        [pscustomobject][ordered]@{
+            GroupName = [string]$Group.displayName
+            GroupId = [string]$GroupId
+            Finding = $Finding
+            RoleName = [string]$Assignment.roleDefinition.displayName
+            RoleDefinitionId = [string]$Assignment.roleDefinitionId
+            DirectoryScopeId = [string]$Assignment.directoryScopeId
+            AppScopeId = [string]$Assignment.appScopeId
+            AssignmentId = [string]$Assignment.id
+            StartUtc = [string]$Assignment.startDateTime
+            EndUtc = [string]$Assignment.endDateTime
         }
     }
 }
@@ -1800,7 +1844,10 @@ function Get-EntraRoleReportRows
 function Test-EntraRoleReportScope
 {
     param($Context)
-    return @($Context.Scopes | Where-Object { $_ -in @('RoleManagement.Read.Directory', 'RoleManagement.Read.All', 'Directory.Read.All', 'RoleManagement.ReadWrite.Directory', 'Directory.ReadWrite.All') }).Count -gt 0
+    $ActiveRoleScopes = @('RoleManagement.Read.Directory', 'RoleManagement.Read.All', 'Directory.Read.All', 'RoleManagement.ReadWrite.Directory', 'Directory.ReadWrite.All')
+    $EligibleRoleScopes = @('RoleEligibilitySchedule.Read.Directory', 'RoleEligibilitySchedule.ReadWrite.Directory', 'RoleManagement.Read.All', 'Directory.Read.All', 'RoleManagement.ReadWrite.Directory', 'Directory.ReadWrite.All')
+    return @($Context.Scopes | Where-Object { $_ -in $ActiveRoleScopes }).Count -gt 0 -and
+        @($Context.Scopes | Where-Object { $_ -in $EligibleRoleScopes }).Count -gt 0
 }
 
 function Test-ReportAssignmentScope
@@ -1823,16 +1870,49 @@ function Invoke-AssignmentReport
     {
         $Script:ReportGrid.Columns[$Column].Visible = $Mode -ne 'EntraRoles' -and ($Mode -ne 'AllEligible' -or $Column -notin @('PrincipalId', 'PrincipalType'))
     }
+    foreach ($Column in @('GroupId', 'Finding'))
+    {
+        $Script:ReportGrid.Columns[$Column].Visible = $Mode -ne 'EntraRoles'
+    }
     foreach ($Column in @('RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId'))
     {
-        $Script:ReportGrid.Columns[$Column].Visible = $Mode -eq 'EntraRoles'
+        $Script:ReportGrid.Columns[$Column].Visible = $Mode -eq 'EntraRoles' -and $Column -eq 'RoleName'
     }
+    $Script:ReportGrid.Columns['GroupName'].HeaderText = if ($Mode -eq 'EntraRoles') { 'Group name' } else { 'GroupName' }
+    $Script:ReportGrid.Columns['RoleName'].HeaderText = if ($Mode -eq 'EntraRoles') { 'Role assigned to group' } else { 'RoleName' }
     $Script:ReportStatus.Text = 'Scanning...'
     $Script:ReportExportButton.Enabled = $false
     try
     {
         Assert-GraphReady
         $Context = Get-GraphContext
+        if ($Mode -eq 'EntraRoles' -and -not (Test-EntraRoleReportScope -Context $Context))
+        {
+            $Scopes = @('RoleManagement.Read.Directory', 'RoleEligibilitySchedule.Read.Directory')
+            $Prompt = "The Entra role report needs $($Scopes -join ' and ') to read active and eligible role assignments. Reconnect to request consent now? An administrator may need to grant it."
+            if ([System.Windows.Forms.MessageBox]::Show($Script:MainForm, $Prompt, 'Additional Graph permission',
+                [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question) -ne [System.Windows.Forms.DialogResult]::Yes)
+            {
+                throw "Permission was not requested. Reconnect and obtain consent for $($Scopes -join ' and ') before scanning."
+            }
+            $OriginalAccount = $Context.Account
+            $OriginalTenant = $Context.TenantId
+            Write-UiLog 'Requesting Graph consent for active and eligible Entra role assignments.'
+            Connect-MgGraph -Scopes @($Script:GraphScopes + $Scopes) -TenantId $OriginalTenant -ContextScope Process -ErrorAction Stop | Out-Null
+            $Context = Get-GraphContext
+            if ($null -eq $Context -or $Context.Account -ne $OriginalAccount -or $Context.TenantId -ne $OriginalTenant)
+            {
+                $Script:ConnectionStatusLabel.Text = 'Connection changed; check connection'
+                $Script:ConnectionStatusLabel.ForeColor = [System.Drawing.Color]::DarkOrange
+                throw 'The Graph account or tenant changed during sign-in. Check the connection and run the report again.'
+            }
+            [void](Test-GraphConnection)
+            Assert-GraphReady
+            if (-not (Test-EntraRoleReportScope -Context $Context))
+            {
+                throw "The signed-in Graph session still lacks the permissions required for active and eligible Entra roles. Ask an administrator to grant consent, then disconnect and reconnect."
+            }
+        }
         if ($Mode -eq 'Permanent' -and -not (Test-ReportAssignmentScope -Context $Context))
         {
             $Prompt = "The permanent-access scan needs $($Script:ReportScope). Reconnect to request consent now? An administrator may need to grant it."
@@ -1840,33 +1920,6 @@ function Invoke-AssignmentReport
                 [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question) -ne [System.Windows.Forms.DialogResult]::Yes)
             {
                 throw "Permission was not requested. Reconnect and obtain consent for $($Script:ReportScope) before scanning."
-            }
-            if ($Mode -eq 'EntraRoles' -and -not (Test-EntraRoleReportScope -Context $Context))
-            {
-                $Scope = 'RoleManagement.Read.Directory'
-                $Prompt = "The Entra role report needs $Scope. Reconnect to request consent now? An administrator may need to grant it."
-                if ([System.Windows.Forms.MessageBox]::Show($Script:MainForm, $Prompt, 'Additional Graph permission',
-                    [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question) -ne [System.Windows.Forms.DialogResult]::Yes)
-                {
-                    throw "Permission was not requested. Reconnect and obtain consent for $Scope before scanning."
-                }
-                $OriginalAccount = $Context.Account
-                $OriginalTenant = $Context.TenantId
-                Write-UiLog 'Requesting Graph consent for the Entra role report.'
-                Connect-MgGraph -Scopes @($Script:GraphScopes + $Script:ReportScope + $Scope) -TenantId $OriginalTenant -ContextScope Process -ErrorAction Stop | Out-Null
-                $Context = Get-GraphContext
-                if ($null -eq $Context -or $Context.Account -ne $OriginalAccount -or $Context.TenantId -ne $OriginalTenant)
-                {
-                    $Script:ConnectionStatusLabel.Text = 'Connection changed; check connection'
-                    $Script:ConnectionStatusLabel.ForeColor = [System.Drawing.Color]::DarkOrange
-                    throw 'The Graph account or tenant changed during sign-in. Check the connection and run the report again.'
-                }
-                [void](Test-GraphConnection)
-                Assert-GraphReady
-                if (-not (Test-EntraRoleReportScope -Context $Context))
-                {
-                    throw "The signed-in Graph session still lacks $Scope. Ask an administrator to grant consent, then disconnect and reconnect."
-                }
             }
             $OriginalAccount = $Context.Account
             $OriginalTenant = $Context.TenantId
@@ -1904,7 +1957,9 @@ function Invoke-AssignmentReport
             $Findings = switch ($Mode)
             {
                 'Permanent' { @(Get-PermanentReportRows -Group $Group -Now $Now) }
-                'EntraRoles' { @(Get-EntraRoleReportRows -Group $Group) }
+                'EntraRoles' {
+                    @(Get-EntraRoleReportRows -Group $Group) + @(Get-EntraRoleEligibilityReportRows -Group $Group)
+                }
                 default { @(Get-EligibleReportRows -Group $Group -Now $Now) }
             }
             foreach ($Finding in $Findings) { $Rows.Add($Finding) }
@@ -2279,26 +2334,13 @@ function Get-PermissionAuditEntraRows
                 -Scope $Scope -PrincipalId $Group.id -Path $Group.id -AssignmentId $Assignment.AssignmentId `
                 -RoleDefinitionId $Assignment.RoleDefinitionId -State 'Active directory role'
         }
-        $Filter = [uri]::EscapeDataString("principalId eq '$($Group.id)'")
-        foreach ($Assignment in @(Get-GraphCollection -Uri "https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances?`$filter=$Filter&`$expand=roleDefinition"))
+        foreach ($Assignment in @(Get-EntraRoleEligibilityReportRows -Group $Group))
         {
-            if ($Assignment -isnot [System.Collections.IDictionary] -or
-                -not $Assignment.Contains('startDateTime') -or -not $Assignment.Contains('endDateTime') -or
-                [string]$Assignment.principalId -ne [string]$Group.id -or -not $Assignment.id -or
-                -not $Assignment.roleDefinition.displayName -or -not $Assignment.roleDefinitionId)
-            {
-                throw "Incomplete directory role eligibility for $($Group.id)."
-            }
-            $Scope = if ($Assignment.directoryScopeId) { $Assignment.directoryScopeId } else { $Assignment.appScopeId }
-            if (-not $Scope) { throw "Directory role eligibility has no scope for $($Group.id)." }
-            $State = 'Eligible directory role (activation required)'
-            $Now = [datetimeoffset]::UtcNow
-            if ($Assignment.startDateTime -and [datetimeoffset]::Parse($Assignment.startDateTime) -gt $Now) { $State = 'Future directory role eligibility' }
-            if ($Assignment.endDateTime -and [datetimeoffset]::Parse($Assignment.endDateTime) -le $Now) { $State = 'Expired directory role eligibility' }
-            New-PermissionAuditRow -Group $Group -Service 'Entra directory roles' -RoleName $Assignment.roleDefinition.displayName `
-                -Scope $Scope -PrincipalId $Group.id -Path $Group.id -AssignmentId $Assignment.id `
-                -RoleDefinitionId $Assignment.roleDefinitionId -State $State `
-                -Details "StartUtc=$($Assignment.startDateTime); EndUtc=$($Assignment.endDateTime)"
+            $Scope = if ($Assignment.DirectoryScopeId) { $Assignment.DirectoryScopeId } else { $Assignment.AppScopeId }
+            New-PermissionAuditRow -Group $Group -Service 'Entra directory roles' -RoleName $Assignment.RoleName `
+                -Scope $Scope -PrincipalId $Group.id -Path $Group.id -AssignmentId $Assignment.AssignmentId `
+                -RoleDefinitionId $Assignment.RoleDefinitionId -State $Assignment.Finding `
+                -Details "StartUtc=$($Assignment.StartUtc); EndUtc=$($Assignment.EndUtc)"
         }
     }
 }
@@ -3216,6 +3258,11 @@ function Invoke-CrossServicePermissionAudit
     $Script:PermissionAuditRows = @()
     $Script:PermissionAuditDiagnostics = $null
     $Script:PermissionAuditGrid.Rows.Clear()
+    foreach ($Column in $Script:PermissionAuditGrid.Columns)
+    {
+        $Column.Visible = $true
+        $Column.HeaderText = $Column.Name
+    }
     $Script:PermissionAuditExportButton.Enabled = $false
     $Script:PermissionAuditStatus.Text = 'Preparing audit...'
     $Script:PermissionAuditConnections = [System.Collections.Generic.List[object]]::new()
@@ -3268,12 +3315,33 @@ function Invoke-CrossServicePermissionAudit
             Services = $Services
             Coverage = @($Script:PermissionAuditRows | Where-Object { $_.RecordType -eq 'Coverage' })
         }
+        $EntraOnlyAudit = $Services.Count -eq 1 -and $Services[0] -eq 'Entra directory roles'
         foreach ($Row in $Script:PermissionAuditRows)
         {
-            [void]$Script:PermissionAuditGrid.Rows.Add(@($Row.PSObject.Properties | ForEach-Object { $_.Value }))
+            if (-not $EntraOnlyAudit -or ($Row.RecordType -eq 'Assignment' -and $Row.Service -eq 'Entra directory roles'))
+            {
+                [void]$Script:PermissionAuditGrid.Rows.Add(@($Row.PSObject.Properties | ForEach-Object { $_.Value }))
+            }
+        }
+        if ($EntraOnlyAudit)
+        {
+            foreach ($Column in $Script:PermissionAuditGrid.Columns)
+            {
+                $Column.Visible = $Column.Name -in @('GroupName', 'RoleName')
+            }
+            $Script:PermissionAuditGrid.Columns['GroupName'].HeaderText = 'Group name'
+            $Script:PermissionAuditGrid.Columns['RoleName'].HeaderText = 'Role assigned to group'
         }
         $Failed = @($Script:PermissionAuditRows | Where-Object { $_.Status -eq 'Not audited' }).Count
-        $Script:PermissionAuditStatus.Text = "Audit finished: $($Groups.Count) PIM-managed groups; $Failed coverage failure(s). Review Coverage rows; this is not a complete effective-access certification."
+        $EntraRoleCount = @($Script:PermissionAuditRows | Where-Object { $_.RecordType -eq 'Assignment' -and $_.Service -eq 'Entra directory roles' }).Count
+        if ($EntraOnlyAudit)
+        {
+            $Script:PermissionAuditStatus.Text = "Audit finished: $($Groups.Count) PIM-managed groups; $EntraRoleCount Entra directory role assignment(s); $Failed coverage failure(s). Export includes inventory and coverage details."
+        }
+        else
+        {
+            $Script:PermissionAuditStatus.Text = "Audit finished: $($Groups.Count) PIM-managed groups; $EntraRoleCount Entra directory role assignment(s); $Failed coverage failure(s). Review Coverage rows; this is not a complete effective-access certification."
+        }
         $Script:PermissionAuditExportButton.Enabled = $Script:PermissionAuditRows.Count -gt 0
         Write-UiLog $Script:PermissionAuditStatus.Text
     }
