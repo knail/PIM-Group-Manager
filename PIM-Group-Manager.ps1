@@ -222,6 +222,8 @@ PERMISSION AUDIT
 - Enter the SharePoint admin URL and, when selected, explicit DevOps organization and Purview governance URLs. Separate multiple endpoints with semicolons. Service RBAC and app roles appear first in two columns, followed by Teams/Fabric Scope collectors (no URL input), then SharePoint/DevOps/Purview URL collectors. Optional collectors start unchecked and have bold Scope/URL labels; the legend explains each on its own line. Entra role-assignability is not required for every service security-group role.
 
 - The on-screen audit retains group IDs, service, roles, role groups, original scopes, states and current supported parent-group paths. The export has GroupName, Dashboard/Portal and RoleAssignment columns, with each role/access assignment on its own row and the group name repeated. Excel keeps coverage in a separate worksheet and CSV includes it in diagnostics. A failed service/scope is Not audited, never no access.
+- Collection runs on a background STA runspace so the window can be moved or minimized during sign-in and service calls. Connection changes and closing are blocked until the audit finishes. Unchecked services are marked Not selected in Coverage; Exchange RBAC does not include Purview compliance role groups.
+- Azure sign-in disables the subscription picker for this process when supported. Collection enumerates all subscriptions visible in the connected Graph tenant, not just a default subscription.
 
 - Coverage is bounded: this is not a complete per-user effective-access calculation. Azure deny assignments and eligibility schedules, Purview solution-specific grants/expiry, Exchange mailbox permissions, SharePoint direct/item permissions and sharing links, Teams user/channel access, Power Platform Dataverse/app/flow permissions, and Defender legacy workload RBAC are not collected. Review every Coverage row.
 
@@ -361,6 +363,7 @@ $Script:CaptureReportApi = $false
 $Script:ReportApiRequests = $null
 $Script:PermissionAuditRows = @()
 $Script:PermissionAuditDiagnostics = $null
+$Script:PermissionAuditRunspace = $null
 $Script:PermissionAuditScopeFont = $null
 $Script:PermissionAuditServiceBoxes = @()
 $Script:PermissionAuditServices = @(
@@ -506,6 +509,12 @@ function Write-UiLog
         [switch]$Required
     )
  
+    if ($null -ne $Script:PermissionAuditMessages)
+    {
+        $Script:PermissionAuditMessages.Enqueue([pscustomobject]@{ Kind = 'Log'; Message = $Message; Required = [bool]$Required })
+        return
+    }
+
     $Line = '{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
     if ($Script:LogBox)
     {
@@ -2527,6 +2536,11 @@ function Connect-PermissionAuditAzure
     $Profile = Get-AzContext -ErrorAction Stop
     if ($null -eq $Profile -or [string]$Profile.Tenant.Id -ne [string]$Context.TenantId)
     {
+        $ConfigCommand = Get-Command Update-AzConfig -ErrorAction SilentlyContinue
+        if ($ConfigCommand -and $ConfigCommand.Parameters.ContainsKey('LoginExperienceV2'))
+        {
+            Update-AzConfig -LoginExperienceV2 Off -Scope Process -ErrorAction Stop | Out-Null
+        }
         Connect-AzAccount -Tenant $Context.TenantId -Scope Process -SkipContextPopulation -ErrorAction Stop | Out-Null
         $Profile = Get-AzContext -ErrorAction Stop
     }
@@ -3306,6 +3320,146 @@ function Get-PermissionAuditPowerPlatformRows
 # MARK: Permission Audit Workflow and Export
 # ==================================================
 
+function Set-PermissionAuditProgress
+{
+    param([string]$Message)
+    if ($null -ne $Script:PermissionAuditMessages)
+    {
+        $Script:PermissionAuditMessages.Enqueue([pscustomobject]@{ Kind = 'Progress'; Message = $Message })
+    }
+    elseif ($Script:PermissionAuditStatus)
+    {
+        $Script:PermissionAuditStatus.Text = $Message
+        $Script:PermissionAuditStatus.Refresh()
+    }
+}
+
+function Receive-PermissionAuditMessages
+{
+    param($Messages, $Pipeline)
+    $Message = $null
+    while ($Messages.TryDequeue([ref]$Message))
+    {
+        if ($Message.Kind -eq 'Progress') { Set-PermissionAuditProgress -Message $Message.Message }
+        else { Write-UiLog -Message $Message.Message -Required:$Message.Required }
+    }
+    if ($Pipeline)
+    {
+        foreach ($Warning in $Pipeline.Streams.Warning.ReadAll()) { Write-UiLog "Audit warning: $($Warning.Message)" }
+        foreach ($Information in $Pipeline.Streams.Information.ReadAll()) { Write-UiLog "Audit: $($Information.MessageData)" }
+    }
+}
+
+function Invoke-PermissionAuditBackground
+{
+    param([hashtable]$Parameters)
+
+    if (-not $Script:PermissionAuditRunspace)
+    {
+        $State = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+        $Dependencies = @('Write-UiLog', 'Get-GraphContext', 'Get-GraphConnectionDetails', 'Get-GraphRequestLogUri',
+            'Invoke-LoggedGraphRequest', 'Invoke-PimGraphRequest', 'Get-GraphCollection',
+            'Get-EntraRoleReportRows', 'Get-EntraRoleEligibilityReportRows')
+        foreach ($Function in @(Get-Command -CommandType Function | Where-Object { $_.Name -like '*PermissionAudit*' -or $_.Name -in $Dependencies }))
+        {
+            $State.Commands.Add([System.Management.Automation.Runspaces.SessionStateFunctionEntry]::new($Function.Name, $Function.Definition))
+        }
+        $Runspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($Host, $State)
+        try
+        {
+            $Runspace.ApartmentState = 'STA'
+            $Runspace.ThreadOptions = 'ReuseThread'
+            $Runspace.Open()
+            $Script:PermissionAuditRunspace = $Runspace
+        }
+        catch
+        {
+            $Runspace.Dispose()
+            throw
+        }
+    }
+
+    $Messages = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    $Pipeline = [powershell]::Create()
+    try
+    {
+        $Pipeline.Runspace = $Script:PermissionAuditRunspace
+        [void]$Pipeline.AddScript({
+            param($Parameters, $Messages)
+            $ErrorActionPreference = 'Stop'
+            $Script:PermissionAuditMessages = $Messages
+            try { Get-PermissionAuditData @Parameters }
+            finally { $Script:PermissionAuditMessages = $null }
+        }.ToString()).AddArgument($Parameters).AddArgument($Messages)
+        $Pending = $Pipeline.BeginInvoke()
+        while (-not $Pending.IsCompleted)
+        {
+            Receive-PermissionAuditMessages -Messages $Messages -Pipeline $Pipeline
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 50
+        }
+        $Result = @($Pipeline.EndInvoke($Pending))
+        if ($Pipeline.Streams.Error.Count -gt 0) { throw ($Pipeline.Streams.Error | Out-String) }
+        return $Result
+    }
+    finally
+    {
+        try { Receive-PermissionAuditMessages -Messages $Messages -Pipeline $Pipeline }
+        finally { $Pipeline.Dispose() }
+    }
+}
+
+function Get-PermissionAuditData
+{
+    param($Context, [string[]]$Services, [string[]]$AvailableServices, [string]$AdminUrl,
+        [string]$DevOpsEndpoints, [string]$PurviewEndpoints)
+
+    $Script:PermissionAuditConnections = [System.Collections.Generic.List[object]]::new()
+    $Script:ReportApiRequests = [System.Collections.Generic.List[object]]::new()
+    $Script:CaptureReportApi = $true
+    try
+    {
+        if ($Context.Environment -ne 'Global') { throw 'Cross-service audit currently supports the public/global cloud only.' }
+        Request-PermissionAuditGraphScopes -ExpectedContext $Context -Scopes @('PrivilegedAccess.Read.AzureADGroup', 'Directory.Read.All')
+        Set-PermissionAuditProgress 'Discovering all PIM-managed groups and current parent-group paths...'
+        $Groups = @(Get-PermissionAuditGroups)
+        $Paths = Get-PermissionAuditPaths -Groups $Groups
+        $Rows = [System.Collections.Generic.List[object]]::new()
+        foreach ($Group in $Groups)
+        {
+            $Rows.Add((New-PermissionAuditRow -Group $Group -Service 'PIM group inventory' -RecordType Group -Status Discovered `
+                -Details "RoleAssignable=$($Group.isAssignableToRole); SecurityEnabled=$($Group.securityEnabled); MailEnabled=$($Group.mailEnabled). Group is PIM-managed; eligibility and activation of individual users are not evaluated."))
+        }
+        foreach ($Service in $AvailableServices | Where-Object { $_ -notin $Services })
+        {
+            $Rows.Add((New-PermissionAuditRow -Service $Service -RecordType Coverage -Status 'Not selected' -Scope 'Collector' `
+                -Details 'This service was not selected. Its permissions were not queried; select it and rerun the audit to include them.'))
+        }
+        foreach ($Row in @(Invoke-PermissionAuditCollectors -Groups $Groups -Paths $Paths -Services $Services -Context $Context `
+            -AdminUrl $AdminUrl -DevOpsEndpoints $DevOpsEndpoints -PurviewEndpoints $PurviewEndpoints))
+        {
+            $Rows.Add($Row)
+        }
+        Request-PermissionAuditGraphScopes -ExpectedContext $Context -Scopes @()
+        $Context = Get-GraphContext
+        $SortedRows = @($Rows.ToArray() | Sort-Object Service, RecordType, GroupName, Scope, RoleName)
+        [pscustomobject]@{
+            Rows = $SortedRows
+            Diagnostics = [pscustomobject][ordered]@{
+                ReportMode = 'CrossServicePermissions'
+                CompletedUtc = [datetime]::UtcNow.ToString('yyyy-MM-dd_HHmmss')
+                Connection = Get-GraphConnectionDetails -Context $Context
+                ServiceConnections = $Script:PermissionAuditConnections.ToArray()
+                ApiRequests = $Script:ReportApiRequests.ToArray()
+                GroupCount = $Groups.Count
+                Services = $Services
+                Coverage = @($SortedRows | Where-Object { $_.RecordType -eq 'Coverage' })
+            }
+        }
+    }
+    finally { $Script:CaptureReportApi = $false }
+}
+
 function Invoke-PermissionAuditCollectors
 {
     param([object[]]$Groups, [hashtable]$Paths, [string[]]$Services, $Context, [string]$AdminUrl,
@@ -3314,11 +3468,7 @@ function Invoke-PermissionAuditCollectors
     foreach ($Service in $Services)
     {
         Write-UiLog "Permission audit: collecting $Service."
-        if ($Script:PermissionAuditStatus)
-        {
-            $Script:PermissionAuditStatus.Text = "Collecting $Service..."
-            $Script:PermissionAuditStatus.Refresh()
-        }
+        Set-PermissionAuditProgress "Collecting $Service..."
         try
         {
             $Scopes = switch ($Service)
@@ -3400,6 +3550,7 @@ function Invoke-PermissionAuditCollectors
 
 function Invoke-CrossServicePermissionAudit
 {
+    if ($Script:MainForm.UseWaitCursor) { throw 'Wait for the current operation to finish before starting another audit.' }
     $Script:PermissionAuditRows = @()
     $Script:PermissionAuditDiagnostics = $null
     $Script:PermissionAuditGrid.Rows.Clear()
@@ -3410,9 +3561,7 @@ function Invoke-CrossServicePermissionAudit
     }
     $Script:PermissionAuditExportButton.Enabled = $false
     $Script:PermissionAuditStatus.Text = 'Preparing audit...'
-    $Script:PermissionAuditConnections = [System.Collections.Generic.List[object]]::new()
-    $Script:ReportApiRequests = [System.Collections.Generic.List[object]]::new()
-    $Script:CaptureReportApi = $true
+    $ConnectionGroupWasEnabled = $ConnectionGroup.Enabled
     try
     {
         Assert-GraphReady
@@ -3427,39 +3576,22 @@ function Invoke-CrossServicePermissionAudit
         }
         $Script:TabControl.Enabled = $false
         $Script:AuditBrowseButton.Enabled = $false
+        $ConnectionGroup.Enabled = $false
         $Script:MainForm.UseWaitCursor = $true
-        $Context = Get-GraphContext
-        if ($Context.Environment -ne 'Global') { throw 'Cross-service audit currently supports the public/global cloud only.' }
-        Request-PermissionAuditGraphScopes -ExpectedContext $Context -Scopes @('PrivilegedAccess.Read.AzureADGroup', 'Directory.Read.All')
-        $Script:PermissionAuditStatus.Text = 'Discovering all PIM-managed groups and current parent-group paths...'
-        $Script:PermissionAuditStatus.Refresh()
-        $Groups = @(Get-PermissionAuditGroups)
-        $Paths = Get-PermissionAuditPaths -Groups $Groups
-        $Rows = [System.Collections.Generic.List[object]]::new()
-        foreach ($Group in $Groups)
-        {
-            $Rows.Add((New-PermissionAuditRow -Group $Group -Service 'PIM group inventory' -RecordType Group -Status Discovered `
-                -Details "RoleAssignable=$($Group.isAssignableToRole); SecurityEnabled=$($Group.securityEnabled); MailEnabled=$($Group.mailEnabled). Group is PIM-managed; eligibility and activation of individual users are not evaluated."))
-        }
-        foreach ($Row in @(Invoke-PermissionAuditCollectors -Groups $Groups -Paths $Paths -Services $Services -Context $Context `
-            -AdminUrl $Script:PermissionAuditAdminUrl.Text.Trim() -DevOpsEndpoints $Script:PermissionAuditDevOpsEndpoints.Text.Trim() `
-            -PurviewEndpoints $Script:PermissionAuditPurviewEndpoints.Text.Trim()))
-        {
-            $Rows.Add($Row)
-        }
-        Request-PermissionAuditGraphScopes -ExpectedContext $Context -Scopes @()
-        $Context = Get-GraphContext
-        $Script:PermissionAuditRows = @($Rows.ToArray() | Sort-Object Service, RecordType, GroupName, Scope, RoleName)
-        $Script:PermissionAuditDiagnostics = [pscustomobject][ordered]@{
-            ReportMode = 'CrossServicePermissions'
-            CompletedUtc = [datetime]::UtcNow.ToString('yyyy-MM-dd_HHmmss')
-            Connection = Get-GraphConnectionDetails -Context $Context
-            ServiceConnections = $Script:PermissionAuditConnections.ToArray()
-            ApiRequests = $Script:ReportApiRequests.ToArray()
-            GroupCount = $Groups.Count
+        $Script:MainForm.TopMost = $false
+        Write-UiLog "Permission audit selected services: $($Services -join '; ')."
+        $Parameters = @{
+            Context = Get-GraphContext
             Services = $Services
-            Coverage = @($Script:PermissionAuditRows | Where-Object { $_.RecordType -eq 'Coverage' })
+            AvailableServices = $Script:PermissionAuditServices
+            AdminUrl = $Script:PermissionAuditAdminUrl.Text.Trim()
+            DevOpsEndpoints = $Script:PermissionAuditDevOpsEndpoints.Text.Trim()
+            PurviewEndpoints = $Script:PermissionAuditPurviewEndpoints.Text.Trim()
         }
+        $Result = Invoke-PermissionAuditBackground -Parameters $Parameters
+        $Script:PermissionAuditRows = @($Result.Rows)
+        $Script:PermissionAuditDiagnostics = $Result.Diagnostics
+        $GroupCount = $Result.Diagnostics.GroupCount
         $EntraOnlyAudit = $Services.Count -eq 1 -and $Services[0] -eq 'Entra directory roles'
         foreach ($Row in $Script:PermissionAuditRows)
         {
@@ -3478,14 +3610,15 @@ function Invoke-CrossServicePermissionAudit
             $Script:PermissionAuditGrid.Columns['RoleName'].HeaderText = 'Role assigned to group'
         }
         $Failed = @($Script:PermissionAuditRows | Where-Object { $_.Status -eq 'Not audited' }).Count
+        $NotSelected = @($Script:PermissionAuditRows | Where-Object { $_.Status -eq 'Not selected' }).Count
         $EntraRoleCount = @($Script:PermissionAuditRows | Where-Object { $_.RecordType -eq 'Assignment' -and $_.Service -eq 'Entra directory roles' }).Count
         if ($EntraOnlyAudit)
         {
-            $Script:PermissionAuditStatus.Text = "Audit finished: $($Groups.Count) PIM-managed groups; $EntraRoleCount Entra directory role assignment(s); $Failed coverage failure(s). Export includes inventory and coverage details."
+            $Script:PermissionAuditStatus.Text = "Audit finished: $GroupCount PIM-managed groups; $EntraRoleCount Entra directory role assignment(s); $Failed coverage failure(s); $NotSelected service(s) not selected. Export includes inventory and coverage details."
         }
         else
         {
-            $Script:PermissionAuditStatus.Text = "Audit finished: $($Groups.Count) PIM-managed groups; $EntraRoleCount Entra directory role assignment(s); $Failed coverage failure(s). Review Coverage rows; this is not a complete effective-access certification."
+            $Script:PermissionAuditStatus.Text = "Audit finished: $GroupCount PIM-managed groups; $EntraRoleCount Entra directory role assignment(s); $Failed coverage failure(s); $NotSelected service(s) not selected. Review Coverage rows; this is not a complete effective-access certification."
         }
         $Script:PermissionAuditExportButton.Enabled = $Script:PermissionAuditRows.Count -gt 0
         Write-UiLog $Script:PermissionAuditStatus.Text
@@ -3504,6 +3637,7 @@ function Invoke-CrossServicePermissionAudit
         $Script:CaptureReportApi = $false
         $Script:TabControl.Enabled = $true
         $Script:AuditBrowseButton.Enabled = $true
+        $ConnectionGroup.Enabled = $ConnectionGroupWasEnabled
         $Script:MainForm.UseWaitCursor = $false
     }
 }
@@ -5753,6 +5887,11 @@ finally
 {
     try
     {
+        if ($Script:PermissionAuditRunspace)
+        {
+            $Script:PermissionAuditRunspace.Dispose()
+            $Script:PermissionAuditRunspace = $null
+        }
         if ($Script:HelpWindow -and -not $Script:HelpWindow.IsDisposed)
         {
             $Script:HelpWindow.Dispose()

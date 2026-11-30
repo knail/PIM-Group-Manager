@@ -136,10 +136,15 @@ function Invoke-AzRestMethod
 }
 $RootScope = "/providers/Microsoft.Management/managementGroups/$TenantId"
 $SubscriptionScope = '/subscriptions/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+$SecondSubscriptionScope = '/subscriptions/cccccccc-cccc-cccc-cccc-cccccccccccc'
 $Script:HttpResponses['https://management.azure.com/providers/Microsoft.Management/managementGroups?api-version=2020-05-01'] = @{ value = @(@{ id = $RootScope; name = 'Tenant root group' }) }
-$Script:HttpResponses['https://management.azure.com/subscriptions?api-version=2022-12-01'] = @{ value = @(@{ id = $SubscriptionScope; name = 'Example subscription'; tenantId = $TenantId }) }
+$Script:HttpResponses['https://management.azure.com/subscriptions?api-version=2022-12-01'] = @{ value = @(
+    @{ id = $SubscriptionScope; name = 'Example subscription'; tenantId = $TenantId }
+    @{ id = $SecondSubscriptionScope; name = 'Another subscription'; tenantId = $TenantId }
+) }
 $RootAssignments = "https://management.azure.com$RootScope/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01"
 $SubscriptionAssignments = "https://management.azure.com$SubscriptionScope/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01"
+$SecondSubscriptionAssignments = "https://management.azure.com$SecondSubscriptionScope/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01"
 $RootPage = $RootAssignments + '&next=2'
 $RoleId = "$RootScope/providers/Microsoft.Authorization/roleDefinitions/reader"
 $RootAssignment = @{ id = "$RootScope/providers/Microsoft.Authorization/roleAssignments/root-reader"; properties = @{ principalId = $Parent.id; scope = $RootScope; roleDefinitionId = $RoleId; condition = 'example condition' } }
@@ -147,10 +152,13 @@ $Script:HttpResponses['https://management.azure.com/providers/Microsoft.Authoriz
 $Script:HttpResponses[$RootAssignments] = @{ value = @(); nextLink = $RootPage }
 $Script:HttpResponses[$RootPage] = @{ value = @($RootAssignment) }
 $Script:HttpResponses[$SubscriptionAssignments] = @{ value = @($RootAssignment) }
+$Script:HttpResponses[$SecondSubscriptionAssignments] = @{ value = @() }
 $Script:HttpResponses["https://management.azure.com${RoleId}?api-version=2022-04-01"] = @{ properties = @{ roleName = 'Reader' } }
 $AzureRows = @(Get-PermissionAuditAzureRows -Paths $Paths -Profile $Profile)
 $AzureAssignments = @($AzureRows | Where-Object { $_.RecordType -eq 'Assignment' })
 Assert-True ($AzureAssignments.Count -eq 1 -and $AzureAssignments[0].Scope -eq $RootScope -and $AzureAssignments[0].AssignedPrincipalId -eq $Parent.id -and $AzureAssignments[0].Conditions -eq 'example condition') 'Tenant root Reader must be discovered with nested access path, original scope, conditions, pagination, and no duplicates from subscription inheritance.'
+Assert-True ($Script:HttpCalls.Contains($SubscriptionAssignments) -and $Script:HttpCalls.Contains($SecondSubscriptionAssignments) -and
+    @($AzureRows | Where-Object { $_.RecordType -eq 'Coverage' -and $_.Status -eq 'Collected' -and $_.Scope -eq $SecondSubscriptionScope }).Count -eq 1) 'Azure must audit every visible subscription in the connected tenant without requiring selection of a default subscription.'
 Assert-True (@($AzureRows | Where-Object { $_.RecordType -eq 'Coverage' -and $_.Scope -eq '/' -and $_.Status -eq 'Not audited' }).Count -eq 1) 'Denied root enumeration must remain visible rather than clearing successful tenant-root findings or claiming no access.'
 $Script:HttpResponses[$RootPage].nextLink = $RootPage
 Assert-Fails { Get-PermissionAuditHttpCollection -Uri $RootAssignments -Service 'Azure resource RBAC' -Profile $Profile } 'repeated'
@@ -245,6 +253,25 @@ function Get-AzContext { param($ErrorAction) return $Script:ConnectedAzure }
 function Connect-AzAccount { throw 'Unexpected Azure sign-in in an offline test.' }
 $VerifiedProfile = Connect-PermissionAuditAzure -Context $Context
 Assert-True ($VerifiedProfile.Tenant.Id -eq $TenantId -and $Script:PermissionAuditConnections[0].TenantId -eq $TenantId) 'Azure connection must retain a verified tenant snapshot.'
+$Script:ConnectedAzure = $null
+$Script:ExpectedAzureProfile = $Profile
+$Script:AzureLoginConfiguration = $null
+function Update-AzConfig
+{
+    [CmdletBinding()]
+    param($LoginExperienceV2, $Scope)
+    $Script:AzureLoginConfiguration = "$LoginExperienceV2/$Scope"
+}
+function Connect-AzAccount
+{
+    [CmdletBinding()]
+    param($Tenant, $Scope, [switch]$SkipContextPopulation)
+    Assert-True ($Script:AzureLoginConfiguration -eq 'Off/Process' -and $Tenant -eq $TenantId -and
+        $Scope -eq 'Process' -and $SkipContextPopulation) 'Azure login must disable the subscription picker only for this process and stay bound to the Graph tenant without populating a single-subscription context.'
+    $Script:ConnectedAzure = $Script:ExpectedAzureProfile
+}
+$VerifiedProfile = Connect-PermissionAuditAzure -Context $Context
+Assert-True ($VerifiedProfile.Tenant.Id -eq $TenantId) 'An Azure sign-in without the subscription picker must still verify the returned tenant.'
 $Script:ServiceConnections = @([pscustomobject]@{
     ModulePrefix = 'PIMC'; State = 'Connected'; TenantID = 'wrong-tenant'
     IsEopSession = $true; UserPrincipalName = $Context.Account; ConnectionUri = 'https://example.ps.compliance.protection.outlook.com'
@@ -643,13 +670,67 @@ try
     $AuditFunction = $Ast.Find({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq 'Invoke-CrossServicePermissionAudit' }, $true)
     $Confirmation = $AuditFunction.Body.Find({ param($Node) $Node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $Node.Member.Value -eq 'Show' }, $true)
     . ([scriptblock]::Create($AuditFunction.Extent.Text.Replace($Confirmation.Extent.Text, '[System.Windows.Forms.DialogResult]::Yes')))
-    Invoke-CrossServicePermissionAudit
+    $Data = Get-PermissionAuditData -Context $Context -Services @('Teams permissions') -AvailableServices $Script:PermissionAuditServices
+    Assert-True ($Data.Diagnostics.GroupCount -eq 2 -and
+        @($Data.Rows | Where-Object { $_.Service -eq 'Microsoft Purview compliance RBAC' -and $_.Status -eq 'Not selected' }).Count -eq 1 -and
+        @($Data.Diagnostics.Coverage | Where-Object { $_.Status -eq 'Not selected' }).Count -eq 13) 'An unchecked Purview collector must be explicitly marked Not selected, not silently omitted or represented as no access.'
+    $Data = Get-PermissionAuditData -Context $Context -Services @('Microsoft Purview compliance RBAC') -AvailableServices $Script:PermissionAuditServices
+    $PurviewSummary = @(Get-PermissionAuditRoleSummaryRows -Rows $Data.Rows | Where-Object { $_.'Dashboard/Portal' -eq 'Purview' })
+    Assert-True (@($PurviewSummary | Where-Object { $_.GroupName -eq $Group.displayName -and $_.RoleAssignment -eq 'Purview Readers' }).Count -eq 1) 'Selecting Purview must collect role-group membership and publish it under the Purview portal in the main export.'
+    function Get-PermissionAuditData
+    {
+        param($Context, $Services, $AvailableServices, $AdminUrl, $DevOpsEndpoints, $PurviewEndpoints)
+        if ($Context.Account -eq 'fail@example.invalid') { throw 'Simulated background audit failure' }
+        $Script:WorkerAuditCount++
+        $CoverageStatus = 'Partial'
+        if ($Context.Account -eq 'partial@example.invalid')
+        {
+            try { Write-Error 'Simulated service authorization failure' -ErrorAction Stop }
+            catch { $CoverageStatus = 'Not audited' }
+        }
+        Set-PermissionAuditProgress 'Waiting for a mocked service sign-in...'
+        Start-Sleep -Milliseconds 250
+        $Rows = @(
+            New-PermissionAuditRow -Group @{ id = '11111111-1111-1111-1111-111111111111'; displayName = 'PIM-Example' } -Service 'PIM group inventory' -RecordType Group
+            New-PermissionAuditRow -Group @{ id = '22222222-2222-2222-2222-222222222222'; displayName = 'PIM-Team' } -Service 'PIM group inventory' -RecordType Group
+            New-PermissionAuditRow -Group @{ id = '22222222-2222-2222-2222-222222222222'; displayName = 'PIM-Team' } -Service 'Teams permissions' -RoleName 'Team container' -State 'Container relationship (not an RBAC grant)'
+            New-PermissionAuditRow -Service 'Teams permissions' -RecordType Coverage -Status $CoverageStatus
+        )
+        [pscustomobject]@{
+            Rows = $Rows
+            Diagnostics = [pscustomobject]@{ GroupCount = 2; Connection = $Context; Coverage = @($Rows[-1]) }
+            ThreadId = [System.Threading.Thread]::CurrentThread.ManagedThreadId
+            RunCount = $Script:WorkerAuditCount
+        }
+    }
+    $WorkerResult = Invoke-PermissionAuditBackground -Parameters @{ Context = $Context }
+    Assert-True ($WorkerResult.ThreadId -ne [System.Threading.Thread]::CurrentThread.ManagedThreadId -and
+        $WorkerResult.RunCount -eq 1 -and $Script:PermissionAuditStatus.Text -eq 'Waiting for a mocked service sign-in...') 'Audit collection must run on a separate thread and marshal progress back to the UI.'
+    $PartialResult = Invoke-PermissionAuditBackground -Parameters @{ Context = [pscustomobject]@{ Account = 'partial@example.invalid' } }
+    Assert-True ($PartialResult.Diagnostics.Coverage[0].Status -eq 'Not audited' -and $PartialResult.Rows.Count -eq 4) 'A handled collector error must preserve successful background findings and its Not audited coverage, rather than invalidating the entire audit.'
+    Assert-Fails { Invoke-PermissionAuditBackground -Parameters @{ Context = [pscustomobject]@{ Account = 'fail@example.invalid' } } } 'Simulated background audit failure'
+    $Script:GuiTimerTicked = $false
+    $UiTimer = [System.Windows.Forms.Timer]::new()
+    $UiTimer.Interval = 50
+    $UiTimer.Add_Tick({
+        $Script:GuiTimerTicked = $true
+        $Script:MainForm.WindowState = 'Minimized'
+        $Script:MainForm.WindowState = 'Normal'
+        $Script:MainForm.Left += 1
+        $UiTimer.Stop()
+    })
+    $UiTimer.Start()
+    try { Invoke-CrossServicePermissionAudit }
+    finally { $UiTimer.Dispose() }
     Assert-True ($Script:PermissionAuditRows.Count -eq 4 -and @($Script:PermissionAuditRows | Where-Object { $_.RecordType -eq 'Group' }).Count -eq 2 -and
         $Script:PermissionAuditDiagnostics.GroupCount -eq 2 -and $Script:PermissionAuditExportButton.Enabled) 'A completed GUI audit must publish inventory, assignments, coverage and a reusable diagnostics snapshot.'
     Assert-True ($Script:PermissionAuditDiagnostics.Connection.TenantId -eq $TenantId -and -not $Script:CaptureReportApi -and -not $Script:MainForm.UseWaitCursor) 'The GUI must retain the verified connection and release its operation lock after completion.'
+    Assert-True ($Script:GuiTimerTicked -and $ConnectionGroup.Enabled -and -not $Script:MainForm.TopMost) 'The GUI must keep processing window events during a blocking service call and restore connection controls without hiding sign-in windows behind an always-on-top form.'
+    . ([scriptblock]::Create($Definitions['Get-PermissionAuditData']))
 }
 finally
 {
+    if ($Script:PermissionAuditRunspace) { $Script:PermissionAuditRunspace.Dispose(); $Script:PermissionAuditRunspace = $null }
     $Script:MainForm.Dispose()
     if ($Script:PermissionAuditScopeFont) { $Script:PermissionAuditScopeFont.Dispose(); $Script:PermissionAuditScopeFont = $null }
     $Script:MainForm = $null
