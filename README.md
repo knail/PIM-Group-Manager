@@ -15,7 +15,7 @@ The tool can create:
  
 For PIM-enabled groups, the tool can also configure the group's **PIM Member policy** and optionally assign users as **eligible members**.
 
-The **Assignments** tab groups **Query one group**, **Add eligible members**, and **Remove members** under **One group**. **All groups (read-only)** contains **Query all eligible** and **Scan permanent active**. Queries are read-only; adding or removing members changes access.
+The **Assignments** tab groups **Query one group**, **Add eligible members**, and **Remove members** under **One group**. **All groups (read-only)** contains **Query all eligible**, **Scan permanent active**, and **Query Entra roles**. Queries are read-only; adding or removing members changes access.
  
 The window automatically adjusts to the available screen size. If all options cannot be displayed at once, scroll through the group configuration section. The activity log remains available at the bottom of the window.
 
@@ -152,7 +152,8 @@ Connect to Microsoft Graph and open **Assignments**:
 1. Under **One group**, enter an exact group display name or object ID and select **Query one group** to see current eligible member and owner assignments. The group must be a cloud-only, role-assignable security group with assigned membership. Use the object ID if names are duplicated.
 2. Under **All groups (read-only)**, select **Query all eligible** to find current eligible assignments across role-assignable groups.
 3. Select **Scan permanent active** to find permanent PIM active member assignments and review direct members.
-4. Review the table and select **Export results** to save findings. Excel (`.xlsx`) is the default when ImportExcel is installed; otherwise CSV is the default. Choose either format in the save dialog. Excel reports and bulk templates use table style **Light20**. Suggested filenames include the completed report type after `YYYY-MM-DD_HHmm-`: `all-eligible`, `all-permanent`, or `one-group-eligible`, followed by `-PIM-Assignment-Report`. Values that could be interpreted as spreadsheet formulas are prefixed with an apostrophe in both formats.
+4. Select **Query Entra roles** to list active Microsoft Entra directory role assignments made directly to each role-assignable group, with role names, IDs, and directory or application scope IDs.
+5. Review the table and select **Export results** to save findings. Excel (`.xlsx`) is the default when ImportExcel is installed; otherwise CSV is the default. Choose either format in the save dialog. Excel reports and bulk templates use table style **Light20**. Suggested filenames include the completed report type after `YYYY-MM-DD_HHmm-`: `all-eligible`, `all-permanent`, `one-group-eligible`, or `entra-roles`, followed by `-PIM-Assignment-Report`. Values that could be interpreted as spreadsheet formulas are prefixed with an apostrophe in both formats.
 
 The all-groups eligible report omits PrincipalId and PrincipalType from both the table and export. Names or UPNs may be blank when Graph does not return them; query the group individually to see the principal ID.
 
@@ -161,6 +162,8 @@ All-group scans include **all role-assignable groups**, whether or not they have
 The permanent-active report covers membership, not ownership. **Permanent PIM active** means a current assigned (not activated) PIM membership instance with no end date. Other direct members are labeled **verify permanence**: group membership alone does not establish whether access is permanent. A member with a temporary PIM assignment is labeled separately because a concurrent direct assignment cannot be ruled out. Verify all candidates in Entra before taking action. Indirect or nested memberships are not evaluated. The scan uses the Graph beta group-members endpoint because the v1.0 endpoint can omit service principals.
 
 The permanent scan requires the delegated `PrivilegedAssignmentSchedule.Read.AzureADGroup` permission (or its ReadWrite equivalent) and a suitable Entra role, such as directory-scoped Global Reader or Privileged Role Administrator for role-assignable groups. If the permission is missing, the scan offers to reconnect and request consent; an administrator may need to grant it. Other existing operations do not require this additional scope. Reports and exports contain potentially sensitive directory data; store and share them appropriately.
+
+The Entra role report reads provisioned active directory role assignments, including custom roles and scoped assignments. It does not evaluate eligible or future role schedules, users' access through other paths, Azure resource RBAC, or service-specific RBAC. A role assigned to a group is not proof that a particular eligible group member currently has the role. Graph provisioning and replication may delay results. The report requests delegated `RoleManagement.Read.Directory` only when needed; administrator consent and an appropriate directory role, such as Global Reader, may be required. Failed scans do not display partial results.
 
 ### Report diagnostics
 

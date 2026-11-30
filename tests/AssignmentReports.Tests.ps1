@@ -5,6 +5,7 @@ $Ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [r
 if ($ParseErrors) { throw ($ParseErrors | Out-String) }
 $Names = @('Get-GraphCollection', 'Get-ReportGroups', 'Get-GroupReportInstances',
     'Test-CurrentReportInstance', 'New-AssignmentReportRow', 'Get-EligibleReportRows', 'Get-PermanentReportRows',
+    'Get-EntraRoleReportRows', 'Test-EntraRoleReportScope',
     'Test-ReportAssignmentScope', 'Write-AssignmentReportFile', 'ConvertTo-EligibleMemberUPNs',
     'Get-ExistingPimGroup', 'Get-EntraUserByUpn', 'Add-PimEligibleMember', 'New-EligibleAssignmentSchedule',
     'Get-MemberRemovalPlan', 'Invoke-MemberRemoval', 'Invoke-MemberRemovalBatch',
@@ -91,6 +92,36 @@ catch { if ($_.Exception.Message -notmatch 'repeated Graph pagination') { throw 
 $Script:Responses[$Page2] = @{}
 try { @(Get-ReportGroups) | Out-Null; throw 'Invalid page was accepted.' }
 catch { if ($_.Exception.Message -notmatch 'invalid collection') { throw } }
+
+$RoleFilter = [uri]::EscapeDataString("principalId eq '$($Group.id)'")
+$RoleUri = "https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?`$filter=$RoleFilter&`$expand=roleDefinition"
+$RolePage2 = 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?next=2'
+$RoleAssignment = @{ id = 'assignment-1'; principalId = $Group.id; roleDefinitionId = 'role-1'; directoryScopeId = '/'; appScopeId = $null; roleDefinition = @{ displayName = 'Global Reader' } }
+$ScopedAssignment = @{ id = 'assignment-2'; principalId = $Group.id; roleDefinitionId = 'role-2'; directoryScopeId = '/administrativeUnits/abc'; appScopeId = $null; roleDefinition = @{ displayName = 'Custom role' } }
+$Script:Responses[$RoleUri] = @{ value = @($RoleAssignment); '@odata.nextLink' = $RolePage2 }
+$Script:Responses[$RolePage2] = @{ value = @($ScopedAssignment) }
+$RoleRows = @(Get-EntraRoleReportRows -Group $Group)
+Assert-True ($RoleRows.Count -eq 2 -and $RoleRows[0].RoleName -eq 'Global Reader' -and $RoleRows[0].DirectoryScopeId -eq '/' -and $RoleRows[1].DirectoryScopeId -eq '/administrativeUnits/abc' -and $RoleRows[1].RoleDefinitionId -eq 'role-2') 'Entra report must preserve role names, IDs, scopes, and all pages.'
+$ScopedAssignment.directoryScopeId = $null
+$ScopedAssignment.appScopeId = '/app/scope'
+Assert-True (@(Get-EntraRoleReportRows -Group $Group)[1].AppScopeId -eq '/app/scope') 'Application scope must be preserved.'
+$ScopedAssignment.appScopeId = $null
+try { @(Get-EntraRoleReportRows -Group $Group) | Out-Null; throw 'Missing scope was accepted.' }
+catch { if ($_.Exception.Message -notmatch 'incomplete or mismatched') { throw } }
+$Script:Responses[$RolePage2] = @{ value = @() }
+$Script:Responses[$RoleUri] = @{ value = @() }
+Assert-True (@(Get-EntraRoleReportRows -Group $Group).Count -eq 0) 'A group without directory roles should produce no findings.'
+$Script:Responses[$RoleUri] = @{ value = @($RoleAssignment) }
+$RoleAssignment.principalId = '22222222-2222-2222-2222-222222222222'
+try { @(Get-EntraRoleReportRows -Group $Group) | Out-Null; throw 'Mismatched principal was accepted.' }
+catch { if ($_.Exception.Message -notmatch 'incomplete or mismatched') { throw } }
+$RoleAssignment.principalId = $Group.id
+$RoleAssignment.roleDefinition = $null
+try { @(Get-EntraRoleReportRows -Group $Group) | Out-Null; throw 'Missing role definition was accepted.' }
+catch { if ($_.Exception.Message -notmatch 'incomplete or mismatched') { throw } }
+Assert-True (Test-EntraRoleReportScope @{ Scopes = @('RoleManagement.Read.Directory') }) 'Directory role read permission should permit the report.'
+Assert-True (Test-EntraRoleReportScope @{ Scopes = @('RoleManagement.ReadWrite.Directory') }) 'Directory role read-write permission should permit the report.'
+Assert-True (-not (Test-EntraRoleReportScope @{ Scopes = @('User.Read') })) 'Missing directory role permission should not permit the report.'
 
 $Filter = [uri]::EscapeDataString("groupId eq '$($Group.id)'")
 $EligibilityUri = "https://graph.microsoft.com/v1.0/identityGovernance/privilegedAccess/group/eligibilityScheduleInstances?`$filter=$Filter&`$expand=principal"
@@ -354,11 +385,18 @@ function Get-PermanentReportRows
     Invoke-LoggedGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/identityGovernance/privilegedAccess/group/assignmentScheduleInstances' | Out-Null
     return $Script:TestReportRow
 }
+function Get-EntraRoleReportRows
+{
+    param($Group)
+    Invoke-LoggedGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments' | Out-Null
+    return [pscustomobject]@{ GroupName = 'Test group'; GroupId = 'test-group'; Finding = 'Active Entra role'; RoleName = 'Global Reader'; RoleDefinitionId = 'role-1'; DirectoryScopeId = '/'; AppScopeId = ''; AssignmentId = 'assignment-1' }
+}
 function Show-Message { param($Message, $Title, $Icon) $Script:ReportError = $Message }
 $Script:TestReportRow = [pscustomobject]@{ GroupName = 'Test group'; GroupId = 'test-group'; Finding = 'Example'; Access = 'member'; PrincipalName = 'Example user'; UserPrincipalName = 'example@example.invalid'; PrincipalId = 'test-user'; PrincipalType = 'User'; StartUtc = ''; EndUtc = '' }
 $Script:ReportGrid = New-Object System.Windows.Forms.DataGridView
 $Script:ReportGrid.AllowUserToAddRows = $false
 foreach ($Column in $Script:TestReportRow.PSObject.Properties.Name) { [void]$Script:ReportGrid.Columns.Add($Column, $Column) }
+foreach ($Column in @('RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId')) { [void]$Script:ReportGrid.Columns.Add($Column, $Column) }
 $Script:MainForm = [pscustomobject]@{ UseWaitCursor = $false }
 $Script:TabControl = [pscustomobject]@{ Enabled = $true }
 $Script:AuditBrowseButton = [pscustomobject]@{ Enabled = $true }
@@ -367,17 +405,24 @@ $Script:ReportGroupBox = [pscustomobject]@{ Text = 'Test group' }
 $Script:ReportStatus = [pscustomobject]@{ Text = '' }
 $Script:ReportStatus | Add-Member ScriptMethod Refresh {}
 $Script:FailReport = $false
-$Script:TestReportContext = @{ Scopes = @($Script:ReportScope); Account = 'report@example.invalid'; TenantId = 'report-tenant'; AuthType = 'Delegated'; Environment = 'Global' }
+$Script:TestReportContext = @{ Scopes = @($Script:ReportScope, 'RoleManagement.Read.Directory'); Account = 'report@example.invalid'; TenantId = 'report-tenant'; AuthType = 'Delegated'; Environment = 'Global' }
 try
 {
     foreach ($Case in @(
         @{ Mode = 'AllEligible'; Suffix = 'all-eligible' },
         @{ Mode = 'Permanent'; Suffix = 'all-permanent' },
+        @{ Mode = 'EntraRoles'; Suffix = 'entra-roles' },
         @{ Mode = 'OneEligible'; Suffix = 'one-group-eligible' }))
     {
         $Script:TestReportContext.Account = 'report@example.invalid'
         Invoke-AssignmentReport -Mode $Case.Mode
         Assert-True (@($Script:ReportRows).Count -eq 1 -and $Script:ReportMode -eq $Case.Mode) "Completed report must retain its type with its results. $Script:ReportError"
+        Assert-True ($Script:ReportGrid.Columns['RoleName'].Visible -eq ($Case.Mode -eq 'EntraRoles') -and $Script:ReportGrid.Columns['Access'].Visible -eq ($Case.Mode -ne 'EntraRoles')) 'Report columns must match the selected report.'
+        if ($Case.Mode -eq 'EntraRoles')
+        {
+            Assert-True ($Script:ReportGrid.Rows[0].Cells['RoleName'].Value -eq 'Global Reader' -and
+                $Script:ReportRows[0].DirectoryScopeId -eq '/' -and $Script:ReportRows[0].AssignmentId -eq 'assignment-1') 'Role grid and export rows must preserve the role and scope.'
+        }
         $Script:TestReportContext.Account = 'changed@example.invalid'
         Assert-True ($Script:ReportDiagnostics.Connection.Account -eq 'report@example.invalid' -and
             $Script:ReportDiagnostics.ApiRequests.Count -eq 1 -and -not $Script:CaptureReportApi) 'Each report must preserve its original connection and its own API trace, without previous-report requests.'

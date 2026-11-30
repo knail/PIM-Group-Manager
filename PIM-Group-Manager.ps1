@@ -264,11 +264,13 @@ ASSIGNMENTS
 
 1. Connect to Graph, then open Assignments. In One group, enter its exact display name or object ID and select Query one group.
 
-2. In All groups (read-only), select Query all eligible to scan all role-assignable groups for current eligible members and owners. Select Scan permanent active to inspect active member assignments and direct members.
+2. In All groups (read-only), select Query all eligible to scan all role-assignable groups for current eligible members and owners. Select Scan permanent active to inspect active member assignments and direct members. Select Query Entra roles for active directory roles assigned directly to these groups.
 
 3. Review the results and optionally export them to Excel or CSV. Excel is the default when ImportExcel is installed. Results contain directory information; protect the exported file.
 
 - If the permanent scan needs additional permission, choose whether to reconnect and request consent. An administrator may need to grant it.
+
+- The Entra roles report requests RoleManagement.Read.Directory if needed. It shows provisioned active directory role assignments, not eligible or future role schedules, user-effective access, or Azure RBAC.
 
 - The all-groups eligible report omits principal ID and type. Query a group individually to see them.
 
@@ -1721,6 +1723,45 @@ function Get-PermanentReportRows
     }
 }
 
+function Get-EntraRoleReportRows
+{
+    param([Parameter(Mandatory = $true)]$Group)
+
+    $GroupId = [guid]::Empty
+    if (-not [guid]::TryParse([string]$Group.id, [ref]$GroupId)) { throw "Invalid group ID: $($Group.id)" }
+    $Filter = [uri]::EscapeDataString("principalId eq '$GroupId'")
+    $Uri = "https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?`$filter=$Filter&`$expand=roleDefinition"
+    foreach ($Assignment in @(Get-GraphCollection -Uri $Uri))
+    {
+        if ($Assignment -isnot [System.Collections.IDictionary] -or
+            [string]$Assignment.principalId -ne [string]$GroupId -or
+            [string]::IsNullOrWhiteSpace([string]$Assignment.id) -or
+            [string]::IsNullOrWhiteSpace([string]$Assignment.roleDefinitionId) -or
+            [string]::IsNullOrWhiteSpace([string]$Assignment.roleDefinition.displayName) -or
+            ([string]::IsNullOrWhiteSpace([string]$Assignment.directoryScopeId) -and
+             [string]::IsNullOrWhiteSpace([string]$Assignment.appScopeId)))
+        {
+            throw "Graph returned an incomplete or mismatched directory role assignment for group $GroupId."
+        }
+        [pscustomobject][ordered]@{
+            GroupName = [string]$Group.displayName
+            GroupId = [string]$GroupId
+            Finding = 'Active Entra role'
+            RoleName = [string]$Assignment.roleDefinition.displayName
+            RoleDefinitionId = [string]$Assignment.roleDefinitionId
+            DirectoryScopeId = [string]$Assignment.directoryScopeId
+            AppScopeId = [string]$Assignment.appScopeId
+            AssignmentId = [string]$Assignment.id
+        }
+    }
+}
+
+function Test-EntraRoleReportScope
+{
+    param($Context)
+    return @($Context.Scopes | Where-Object { $_ -in @('RoleManagement.Read.Directory', 'RoleManagement.Read.All', 'Directory.Read.All', 'RoleManagement.ReadWrite.Directory', 'Directory.ReadWrite.All') }).Count -gt 0
+}
+
 function Test-ReportAssignmentScope
 {
     param($Context)
@@ -1730,15 +1771,21 @@ function Test-ReportAssignmentScope
 
 function Invoke-AssignmentReport
 {
-    param([ValidateSet('OneEligible', 'AllEligible', 'Permanent')][string]$Mode)
+    param([ValidateSet('OneEligible', 'AllEligible', 'Permanent', 'EntraRoles')][string]$Mode)
     $Script:ReportRows = @()
     $Script:ReportMode = $null
     $Script:ReportDiagnostics = $null
     $Script:ReportApiRequests = [System.Collections.Generic.List[object]]::new()
     $Script:CaptureReportApi = $true
     $Script:ReportGrid.Rows.Clear()
-    $Script:ReportGrid.Columns['PrincipalId'].Visible = $Mode -ne 'AllEligible'
-    $Script:ReportGrid.Columns['PrincipalType'].Visible = $Mode -ne 'AllEligible'
+    foreach ($Column in @('Access', 'PrincipalName', 'UserPrincipalName', 'PrincipalId', 'PrincipalType', 'StartUtc', 'EndUtc'))
+    {
+        $Script:ReportGrid.Columns[$Column].Visible = $Mode -ne 'EntraRoles' -and ($Mode -ne 'AllEligible' -or $Column -notin @('PrincipalId', 'PrincipalType'))
+    }
+    foreach ($Column in @('RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId'))
+    {
+        $Script:ReportGrid.Columns[$Column].Visible = $Mode -eq 'EntraRoles'
+    }
     $Script:ReportStatus.Text = 'Scanning...'
     $Script:ReportExportButton.Enabled = $false
     try
@@ -1752,6 +1799,33 @@ function Invoke-AssignmentReport
                 [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question) -ne [System.Windows.Forms.DialogResult]::Yes)
             {
                 throw "Permission was not requested. Reconnect and obtain consent for $($Script:ReportScope) before scanning."
+            }
+            if ($Mode -eq 'EntraRoles' -and -not (Test-EntraRoleReportScope -Context $Context))
+            {
+                $Scope = 'RoleManagement.Read.Directory'
+                $Prompt = "The Entra role report needs $Scope. Reconnect to request consent now? An administrator may need to grant it."
+                if ([System.Windows.Forms.MessageBox]::Show($Script:MainForm, $Prompt, 'Additional Graph permission',
+                    [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question) -ne [System.Windows.Forms.DialogResult]::Yes)
+                {
+                    throw "Permission was not requested. Reconnect and obtain consent for $Scope before scanning."
+                }
+                $OriginalAccount = $Context.Account
+                $OriginalTenant = $Context.TenantId
+                Write-UiLog 'Requesting Graph consent for the Entra role report.'
+                Connect-MgGraph -Scopes @($Script:GraphScopes + $Script:ReportScope + $Scope) -TenantId $OriginalTenant -ContextScope Process -ErrorAction Stop | Out-Null
+                $Context = Get-GraphContext
+                if ($null -eq $Context -or $Context.Account -ne $OriginalAccount -or $Context.TenantId -ne $OriginalTenant)
+                {
+                    $Script:ConnectionStatusLabel.Text = 'Connection changed; check connection'
+                    $Script:ConnectionStatusLabel.ForeColor = [System.Drawing.Color]::DarkOrange
+                    throw 'The Graph account or tenant changed during sign-in. Check the connection and run the report again.'
+                }
+                [void](Test-GraphConnection)
+                Assert-GraphReady
+                if (-not (Test-EntraRoleReportScope -Context $Context))
+                {
+                    throw "The signed-in Graph session still lacks $Scope. Ask an administrator to grant consent, then disconnect and reconnect."
+                }
             }
             $OriginalAccount = $Context.Account
             $OriginalTenant = $Context.TenantId
@@ -1786,7 +1860,12 @@ function Invoke-AssignmentReport
             $Script:ReportStatus.Text = "Scanning group $Index of $($Groups.Count): $($Group.displayName)"
             $Script:ReportStatus.Refresh()
             Write-UiLog "Assignment report ${Mode}: scanning $Index of $($Groups.Count): '$($Group.displayName)' [$($Group.id)]."
-            $Findings = if ($Mode -eq 'Permanent') { @(Get-PermanentReportRows -Group $Group -Now $Now) } else { @(Get-EligibleReportRows -Group $Group -Now $Now) }
+            $Findings = switch ($Mode)
+            {
+                'Permanent' { @(Get-PermanentReportRows -Group $Group -Now $Now) }
+                'EntraRoles' { @(Get-EntraRoleReportRows -Group $Group) }
+                default { @(Get-EligibleReportRows -Group $Group -Now $Now) }
+            }
             foreach ($Finding in $Findings) { $Rows.Add($Finding) }
         }
         $Script:ReportRows = if ($Mode -eq 'AllEligible') {
@@ -1794,7 +1873,7 @@ function Invoke-AssignmentReport
         } else { $Rows.ToArray() }
         foreach ($Row in $Script:ReportRows)
         {
-            [void]$Script:ReportGrid.Rows.Add(@($Row.GroupName, $Row.GroupId, $Row.Finding, $Row.Access, $Row.PrincipalName, $Row.UserPrincipalName, $Row.PrincipalId, $Row.PrincipalType, $Row.StartUtc, $Row.EndUtc))
+            [void]$Script:ReportGrid.Rows.Add(@($Row.GroupName, $Row.GroupId, $Row.Finding, $Row.Access, $Row.PrincipalName, $Row.UserPrincipalName, $Row.PrincipalId, $Row.PrincipalType, $Row.StartUtc, $Row.EndUtc, $Row.RoleName, $Row.RoleDefinitionId, $Row.DirectoryScopeId, $Row.AppScopeId, $Row.AssignmentId))
         }
         $Script:ReportStatus.Text = "Completed: $($Groups.Count) group(s), $($Rows.Count) finding(s)."
         $Script:ReportMode = $Mode
@@ -1930,6 +2009,7 @@ function Export-AssignmentReport
             'OneEligible' { 'one-group-eligible' }
             'AllEligible' { 'all-eligible' }
             'Permanent' { 'all-permanent' }
+            'EntraRoles' { 'entra-roles' }
             default { throw 'The report type is unavailable. Run the report again before exporting.' }
         }
         $Dialog.FileName = "$(Get-Date -Format 'yyyy-MM-dd_HHmm')-$ReportName-PIM-Assignment-Report"
@@ -3406,7 +3486,12 @@ $ReportPermanentButton.Text = 'Scan permanent active'
 $ReportPermanentButton.Location = New-Object System.Drawing.Point(172, 24)
 $ReportPermanentButton.Size = New-Object System.Drawing.Size(165, 32)
 $AllGroupsSection.Controls.Add($ReportPermanentButton)
-$ReportHint = Add-UiLabel -Parent $AllGroupsSection -Text 'Scans include role-assignable groups. Verify direct members, including temporary PIM access.' -X 350 -Y 24 -Width 575 -Height 32
+$ReportEntraRolesButton = New-Object System.Windows.Forms.Button
+$ReportEntraRolesButton.Text = 'Query Entra roles'
+$ReportEntraRolesButton.Location = New-Object System.Drawing.Point(347, 24)
+$ReportEntraRolesButton.Size = New-Object System.Drawing.Size(150, 32)
+$AllGroupsSection.Controls.Add($ReportEntraRolesButton)
+$ReportHint = Add-UiLabel -Parent $AllGroupsSection -Text 'Role-assignable groups only. Verify direct members and role scope.' -X 510 -Y 24 -Width 415 -Height 32
 $ReportHint.ForeColor = [System.Drawing.Color]::DimGray
 $Script:ReportStatus = Add-UiLabel -Parent $ReportTab -Text 'No report run.' -X 18 -Y 202 -Width 930 -Height 28
 $Script:ReportStatus.Dock = [System.Windows.Forms.DockStyle]::Fill
@@ -3425,9 +3510,10 @@ $Script:ReportGrid.RowHeadersVisible = $false
 $Script:ReportGrid.BackgroundColor = [System.Drawing.Color]::White
 $Script:ReportGrid.EnableHeadersVisualStyles = $false
 $Script:ReportGrid.ColumnHeadersDefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(231, 237, 246)
-foreach ($Column in @('GroupName', 'GroupId', 'Finding', 'Access', 'PrincipalName', 'UserPrincipalName', 'PrincipalId', 'PrincipalType', 'StartUtc', 'EndUtc'))
+foreach ($Column in @('GroupName', 'GroupId', 'Finding', 'Access', 'PrincipalName', 'UserPrincipalName', 'PrincipalId', 'PrincipalType', 'StartUtc', 'EndUtc', 'RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId'))
 {
     [void]$Script:ReportGrid.Columns.Add($Column, $Column)
+    if ($Column -in @('RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId')) { $Script:ReportGrid.Columns[$Column].Visible = $false }
 }
 $ReportLayout.Controls.Add($Script:ReportGrid, 0, 2)
 $ReportFooter = New-Object System.Windows.Forms.FlowLayoutPanel
@@ -3476,7 +3562,7 @@ $Script:LogBox.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
 $Script:LogBox.BackColor = [System.Drawing.Color]::White
 $Script:MainForm.Controls.Add($Script:LogBox)
  
-foreach ($Button in @($CheckConnectionButton, $DisconnectButton, $ConnectionDetailsButton, $Script:ApplyExistingButton, $TemplateButton, $ImportBulkButton, $Script:AuditBrowseButton, $HelpButton, $ReportOneButton, $ReportAllButton, $ReportPermanentButton, $Script:ReportExportButton, $RemoveMembersButton, $AddEligibleButton))
+foreach ($Button in @($CheckConnectionButton, $DisconnectButton, $ConnectionDetailsButton, $Script:ApplyExistingButton, $TemplateButton, $ImportBulkButton, $Script:AuditBrowseButton, $HelpButton, $ReportOneButton, $ReportAllButton, $ReportPermanentButton, $ReportEntraRolesButton, $Script:ReportExportButton, $RemoveMembersButton, $AddEligibleButton))
 {
     Set-UiButtonStyle -Button $Button
 }
@@ -3776,6 +3862,7 @@ $Script:BulkCreateButton.Add_Click({ Invoke-BulkCreate })
 $ReportOneButton.Add_Click({ Invoke-AssignmentReport -Mode 'OneEligible' })
 $ReportAllButton.Add_Click({ Invoke-AssignmentReport -Mode 'AllEligible' })
 $ReportPermanentButton.Add_Click({ Invoke-AssignmentReport -Mode 'Permanent' })
+$ReportEntraRolesButton.Add_Click({ Invoke-AssignmentReport -Mode 'EntraRoles' })
 $AddEligibleButton.Add_Click({
     try { Show-AddEligibleMembers }
     catch

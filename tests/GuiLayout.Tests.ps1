@@ -52,6 +52,14 @@ try
     $Start = $Source.IndexOf('$ReportTab = New-Object System.Windows.Forms.TabPage')
     $End = $Source.IndexOf('# ^^^^^ Assignment Reports Tab ^^^^^', $Start)
     . ([scriptblock]::Create($Source.Substring($Start, $End - $Start)))
+    foreach ($Control in $AllGroupsSection.Controls)
+    {
+        Assert-True ($AllGroupsSection.ClientRectangle.Contains($Control.Bounds)) "All-groups control is clipped: $($Control.Text)."
+        foreach ($Other in $AllGroupsSection.Controls)
+        {
+            if ($Control -ne $Other) { Assert-True (-not $Control.Bounds.IntersectsWith($Other.Bounds)) 'All-groups controls must not overlap.' }
+        }
+    }
     $Script:TabControl.SelectedTab = $ReportTab
     [void]$Script:MainForm.Handle
     [void]$Script:TabControl.Handle
