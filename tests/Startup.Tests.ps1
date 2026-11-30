@@ -12,6 +12,36 @@ $LaunchTry = @($Wrapper.EndBlock.Statements | Where-Object { $_ -is [System.Mana
 $Guard = $Wrapper.Extent.Text.Substring(1, $LaunchTry.Extent.StartOffset - $Wrapper.Extent.StartOffset - 1)
 $Guard = $Guard.Replace('Local\PIM-Group-Manager-', ('Local\PIM-Group-Manager-Test-' + [guid]::NewGuid() + '-'))
 $Cleanup = $LaunchTry.Finally.Extent.Text
+$Source = [System.IO.File]::ReadAllText($ScriptPath)
+$FunctionsStart = $Source.IndexOf('# MARK: Functions')
+$FunctionsEnd = $Source.IndexOf('# ^^^^^ Functions ^^^^^')
+$EventsStart = $Source.IndexOf('# MARK: GUI Event Handlers')
+$EventsEnd = $Source.IndexOf('# ^^^^^ GUI Event Handlers ^^^^^')
+$Functions = @($Ast.FindAll({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true))
+Assert-True ($FunctionsStart -ge 0 -and $FunctionsEnd -gt $FunctionsStart -and
+    @($Functions | Where-Object { $_.Extent.StartOffset -lt $FunctionsStart -or $_.Extent.EndOffset -gt $FunctionsEnd }).Count -eq 0) 'All function definitions must remain together before GUI construction.'
+Assert-True (@($LaunchTry.Body.Statements | Where-Object {
+    $_.Extent.StartOffset -gt $FunctionsStart -and $_.Extent.EndOffset -lt $FunctionsEnd -and
+    $_ -isnot [System.Management.Automation.Language.FunctionDefinitionAst]
+}).Count -eq 0) 'The Functions block must not mix in configuration or GUI construction statements.'
+$WindowEvents = @($Ast.FindAll({
+    param($Node)
+    $Node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+    $Node.Member.Value -in @('Add_Click', 'Add_Shown', 'Add_FormClosing', 'Add_FormClosed') -and
+    ($Node.Extent.StartOffset -lt $FunctionsStart -or $Node.Extent.EndOffset -gt $FunctionsEnd)
+}, $true))
+Assert-True ($EventsStart -gt $FunctionsEnd -and $EventsEnd -gt $EventsStart -and
+    @($WindowEvents | Where-Object { $_.Extent.StartOffset -lt $EventsStart -or $_.Extent.EndOffset -gt $EventsEnd }).Count -eq 0) 'Main-window click and lifecycle handlers must be grouped separately from GUI construction and startup.'
+$Sections = [System.Collections.Generic.Stack[string]]::new()
+foreach ($Line in [System.IO.File]::ReadAllLines($ScriptPath))
+{
+    if ($Line -match '^# MARK: (.+)$') { $Sections.Push($Matches[1]) }
+    elseif ($Line -match '^# \^{5} (.+) \^{5}$')
+    {
+        Assert-True ($Sections.Count -gt 0 -and $Sections.Pop() -eq $Matches[1]) "Section footer does not match its header: $Line"
+    }
+}
+Assert-True ($Sections.Count -eq 0) 'Every MARK section must retain a matching footer.'
 function New-TestLaunch([string]$Body)
 {
     [scriptblock]::Create("& {`n$Guard`ntry {`n$Body`n} finally $Cleanup`n}")
@@ -55,8 +85,12 @@ finally
     Remove-Job $Job
 }
 '@
+$Script:PermissionAuditScopeFont = [pscustomobject]@{ IsDisposed = $false }
+$Script:PermissionAuditScopeFont | Add-Member ScriptMethod Dispose { $this.IsDisposed = $true }
+$TestScopeFont = $Script:PermissionAuditScopeFont
 & $Launch
 Assert-True $Script:MainForm.IsDisposed 'Normal exit must dispose the main form.'
+Assert-True ($TestScopeFont.IsDisposed -and $null -eq $Script:PermissionAuditScopeFont) 'Normal exit must dispose and clear the shared bold scope-label font.'
 
 $Relaunch = New-TestLaunch '$Script:MainForm = $null; $Script:HelpWindow = $null; $Script:LaunchCount++'
 & $Relaunch

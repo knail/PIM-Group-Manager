@@ -1,0 +1,704 @@
+# ==================================================
+# MARK: Offline Test Setup
+# ==================================================
+
+# Runs extracted audit functions with mocked services; never signs in or changes tenant access.
+$ErrorActionPreference = 'Stop'
+$ScriptPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'PIM-Group-Manager.ps1'
+$ParseErrors = $null
+$Ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$ParseErrors)
+if ($ParseErrors) { throw ($ParseErrors | Out-String) }
+$Definitions = @{}
+foreach ($Function in $Ast.FindAll({
+    param($Node)
+    $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    ($Node.Name -match 'PermissionAudit' -or $Node.Name -in @('Get-GraphCollection', 'Get-EntraRoleReportRows',
+        'Get-GraphRequestLogUri', 'Get-GraphConnectionDetails', 'ConvertTo-SafeExportRows', 'Write-AssignmentReportFile', 'Get-ReportDiagnosticsPath'))
+}, $true))
+{
+    $Definitions[$Function.Name] = $Function.Extent.Text
+    . ([scriptblock]::Create($Function.Extent.Text))
+}
+$Script:Assertions = 0
+function Assert-True($Condition, [string]$Message)
+{
+    $Script:Assertions++
+    if (-not $Condition) { throw $Message }
+}
+function Assert-Fails([scriptblock]$Action, [string]$Pattern)
+{
+    try { & $Action | Out-Null }
+    catch { Assert-True ($_.Exception.Message -match $Pattern) "Wrong error: $($_.Exception.Message)"; return }
+    throw "Expected failure: $Pattern"
+}
+function Write-UiLog { param($Message) }
+$Script:CaptureReportApi = $true
+$Script:ReportApiRequests = [System.Collections.Generic.List[object]]::new()
+$Script:PermissionAuditConnections = [System.Collections.Generic.List[object]]::new()
+$Script:GraphResponses = @{}
+$Script:GraphCalls = [System.Collections.Generic.List[string]]::new()
+function Invoke-PimGraphRequest
+{
+    param($Method, $Uri)
+    if ($Method -ne 'GET') { throw 'Audit attempted a Graph mutation.' }
+    $Script:GraphCalls.Add($Uri)
+    if (-not $Script:GraphResponses.ContainsKey($Uri)) { throw "Unexpected Graph read: $Uri" }
+    return $Script:GraphResponses[$Uri]
+}
+$Group = @{ id = '11111111-1111-1111-1111-111111111111'; displayName = 'PIM-Example'; securityEnabled = $true; mailEnabled = $true; isAssignableToRole = $false; groupTypes = @() }
+$Script:TestGroupId = $Group.id
+$Other = @{ id = '22222222-2222-2222-2222-222222222222'; displayName = 'PIM-Team'; securityEnabled = $false; mailEnabled = $true; isAssignableToRole = $false; groupTypes = @('Unified'); resourceProvisioningOptions = @('Team') }
+$Parent = @{ id = '33333333-3333-3333-3333-333333333333'; displayName = 'Parent'; securityEnabled = $true; mailEnabled = $true; isAssignableToRole = $false; groupTypes = @() }
+$TenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+$Context = [pscustomobject]@{ TenantId = $TenantId; Account = 'audit@example.invalid'; Environment = 'Global'; Scopes = @('PrivilegedAccess.Read.AzureADGroup', 'Directory.Read.All', 'RoleManagement.Read.Directory', 'RoleEligibilitySchedule.Read.Directory', 'RoleManagement.Read.Defender', 'Sites.Read.All', 'DeviceManagementRBAC.Read.All', 'CloudPC.Read.All') }
+$Script:TestGraphContext = $Context
+function Get-GraphContext { return $Script:TestGraphContext }
+$Profile = [pscustomobject]@{ Tenant = @{ Id = $TenantId }; Account = @{ Id = $Context.Account }; Environment = @{ Name = 'AzureCloud' } }
+
+# ==================================================
+# ^^^^^ Offline Test Setup ^^^^^
+# ==================================================
+
+# ==================================================
+# MARK: PIM Inventory and Access Paths
+# ==================================================
+
+$InventoryUri = 'https://graph.microsoft.com/beta/identityGovernance/privilegedAccess/group/resources'
+$InventoryPage = $InventoryUri + '?next=2'
+$Script:GraphResponses[$InventoryUri] = @{ value = @(@{ id = $Group.id }); '@odata.nextLink' = $InventoryPage }
+$Script:GraphResponses[$InventoryPage] = @{ value = @(@{ id = $Other.id }, @{ id = $Group.id }) }
+foreach ($Item in @($Group, $Other))
+{
+    $Script:GraphResponses["https://graph.microsoft.com/v1.0/groups/$($Item.id)?`$select=id,displayName,securityEnabled,mailEnabled,groupTypes,isAssignableToRole,resourceProvisioningOptions"] = $Item
+}
+$Groups = @(Get-PermissionAuditGroups)
+Assert-True ($Groups.Count -eq 2 -and $Groups[0].isAssignableToRole -eq $false -and $Groups[1].groupTypes -contains 'Unified') 'PIM discovery must include non-role-assignable security and Microsoft 365 groups, deduplicating pages.'
+$Script:GraphResponses[$InventoryPage] = @{ value = @(@{ id = 'bad-id' }) }
+Assert-Fails { Get-PermissionAuditGroups } 'invalid group ID'
+$Script:GraphResponses[$InventoryPage] = @{ value = @(@{ id = $Other.id }) }
+foreach ($Item in @($Group, $Other, $Parent))
+{
+    $Script:GraphResponses["https://graph.microsoft.com/v1.0/groups/$($Item.id)/memberOf/microsoft.graph.group?`$select=id,displayName,securityEnabled,mailEnabled,groupTypes,isAssignableToRole"] = @{ value = @() }
+}
+$Script:GraphResponses["https://graph.microsoft.com/v1.0/groups/$($Group.id)/memberOf/microsoft.graph.group?`$select=id,displayName,securityEnabled,mailEnabled,groupTypes,isAssignableToRole"].value = @($Parent)
+$Script:GraphResponses["https://graph.microsoft.com/v1.0/groups/$($Parent.id)/memberOf/microsoft.graph.group?`$select=id,displayName,securityEnabled,mailEnabled,groupTypes,isAssignableToRole"].value = @($Group)
+$Paths = Get-PermissionAuditPaths -Groups $Groups
+Assert-True ($Paths.Count -eq 3 -and $Paths[$Parent.id][0].Path -eq "$($Group.id) -> $($Parent.id)" -and -not $Paths[$Parent.id][0].Direct) 'Parent paths must retain object IDs and terminate on cycles.'
+$Parent.isAssignableToRole = $true
+Assert-Fails { Get-PermissionAuditPaths -Groups $Groups } 'unsupported nested group'
+$Parent.isAssignableToRole = $false
+
+# ==================================================
+# ^^^^^ PIM Inventory and Access Paths ^^^^^
+# ==================================================
+
+# ==================================================
+# MARK: Directory and Application Assignments
+# ==================================================
+
+$Filter = [uri]::EscapeDataString("principalId eq '$($Group.id)'")
+$Script:GraphResponses["https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?`$filter=$Filter&`$expand=roleDefinition"] = @{ value = @(
+    @{ id = 'active'; principalId = $Group.id; roleDefinitionId = 'reader'; roleDefinition = @{ displayName = 'Global Reader' }; directoryScopeId = '/' }
+) }
+$EligibilityUri = "https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances?`$filter=$Filter&`$expand=roleDefinition"
+$Script:GraphResponses[$EligibilityUri] = @{ value = @(
+    @{ id = 'eligible'; principalId = $Group.id; roleDefinitionId = 'reader'; roleDefinition = @{ displayName = 'Global Reader' }; directoryScopeId = '/administrativeUnits/example'; startDateTime = '2020-01-01T00:00:00Z'; endDateTime = '2099-01-01T00:00:00Z' }
+) }
+$EntraRows = @(Get-PermissionAuditEntraRows -Groups @($Group))
+Assert-True ($EntraRows.Count -eq 2 -and $EntraRows[1].AssignmentState -match 'activation required' -and $EntraRows[1].Scope -eq '/administrativeUnits/example') 'Directory roles and eligible instances must preserve scopes and distinguish eligibility from active access.'
+$AppUri = "https://graph.microsoft.com/v1.0/groups/$($Group.id)/appRoleAssignments"
+$ApplicationId = '44444444-4444-4444-4444-444444444444'
+$Script:GraphResponses[$AppUri] = @{ value = @(@{ id = 'app-assignment'; principalId = $Group.id; resourceId = $ApplicationId; appRoleId = [guid]::Empty.ToString() }) }
+$Script:GraphResponses["https://graph.microsoft.com/v1.0/servicePrincipals/${ApplicationId}?`$select=id,displayName,appRoles"] = @{ id = $ApplicationId; displayName = 'Example app'; appRoles = @() }
+$AppRows = @(Get-PermissionAuditAppRows -Groups @($Group))
+Assert-True ($AppRows.Count -eq 1 -and $AppRows[0].RoleName -match 'Default access' -and $AppRows[0].AccessPath -eq $Group.id) 'Zero app-role ID must represent default app access without inventing nested-group grants.'
+$Script:GraphResponses[$AppUri].value[0].appRoleId = 'unresolvable'
+Assert-Fails { Get-PermissionAuditAppRows -Groups @($Group) } 'Cannot resolve app role'
+
+# ==================================================
+# ^^^^^ Directory and Application Assignments ^^^^^
+# ==================================================
+
+# ==================================================
+# MARK: Azure Pagination and Root Scope
+# ==================================================
+
+$Script:HttpResponses = @{}
+$Script:HttpCalls = [System.Collections.Generic.List[string]]::new()
+function Invoke-AzRestMethod
+{
+    param($Method, $Uri, $DefaultProfile, $ErrorAction)
+    if ($Method -ne 'GET') { throw 'Azure audit attempted a mutation.' }
+    $Script:HttpCalls.Add($Uri)
+    if (-not $Script:HttpResponses.ContainsKey($Uri)) { throw "Unexpected Azure read: $Uri" }
+    if ($Script:HttpResponses[$Uri] -is [string]) { throw $Script:HttpResponses[$Uri] }
+    return [pscustomobject]@{ StatusCode = 200; Content = $Script:HttpResponses[$Uri] | ConvertTo-Json -Depth 12 }
+}
+$RootScope = "/providers/Microsoft.Management/managementGroups/$TenantId"
+$SubscriptionScope = '/subscriptions/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+$Script:HttpResponses['https://management.azure.com/providers/Microsoft.Management/managementGroups?api-version=2020-05-01'] = @{ value = @(@{ id = $RootScope; name = 'Tenant root group' }) }
+$Script:HttpResponses['https://management.azure.com/subscriptions?api-version=2022-12-01'] = @{ value = @(@{ id = $SubscriptionScope; name = 'Example subscription'; tenantId = $TenantId }) }
+$RootAssignments = "https://management.azure.com$RootScope/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01"
+$SubscriptionAssignments = "https://management.azure.com$SubscriptionScope/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01"
+$RootPage = $RootAssignments + '&next=2'
+$RoleId = "$RootScope/providers/Microsoft.Authorization/roleDefinitions/reader"
+$RootAssignment = @{ id = "$RootScope/providers/Microsoft.Authorization/roleAssignments/root-reader"; properties = @{ principalId = $Parent.id; scope = $RootScope; roleDefinitionId = $RoleId; condition = 'example condition' } }
+$Script:HttpResponses['https://management.azure.com/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01'] = 'Authorization failed at Azure root'
+$Script:HttpResponses[$RootAssignments] = @{ value = @(); nextLink = $RootPage }
+$Script:HttpResponses[$RootPage] = @{ value = @($RootAssignment) }
+$Script:HttpResponses[$SubscriptionAssignments] = @{ value = @($RootAssignment) }
+$Script:HttpResponses["https://management.azure.com${RoleId}?api-version=2022-04-01"] = @{ properties = @{ roleName = 'Reader' } }
+$AzureRows = @(Get-PermissionAuditAzureRows -Paths $Paths -Profile $Profile)
+$AzureAssignments = @($AzureRows | Where-Object { $_.RecordType -eq 'Assignment' })
+Assert-True ($AzureAssignments.Count -eq 1 -and $AzureAssignments[0].Scope -eq $RootScope -and $AzureAssignments[0].AssignedPrincipalId -eq $Parent.id -and $AzureAssignments[0].Conditions -eq 'example condition') 'Tenant root Reader must be discovered with nested access path, original scope, conditions, pagination, and no duplicates from subscription inheritance.'
+Assert-True (@($AzureRows | Where-Object { $_.RecordType -eq 'Coverage' -and $_.Scope -eq '/' -and $_.Status -eq 'Not audited' }).Count -eq 1) 'Denied root enumeration must remain visible rather than clearing successful tenant-root findings or claiming no access.'
+$Script:HttpResponses[$RootPage].nextLink = $RootPage
+Assert-Fails { Get-PermissionAuditHttpCollection -Uri $RootAssignments -Service 'Azure resource RBAC' -Profile $Profile } 'repeated'
+$Script:HttpResponses[$RootPage].Remove('nextLink')
+$Script:HttpResponses[$RootAssignments].nextLink = 'https://untrusted.example.invalid/page'
+Assert-Fails { Get-PermissionAuditHttpCollection -Uri $RootAssignments -Service 'Azure resource RBAC' -Profile $Profile } 'Invalid'
+$Script:HttpResponses[$RootAssignments].nextLink = $RootPage
+Assert-True (-not ($Script:HttpCalls -contains 'https://untrusted.example.invalid/page')) 'Authentication must not be forwarded to an untrusted pagination host.'
+$Script:HttpResponses['https://management.azure.com/subscriptions?api-version=2022-12-01'].value += @{ id = '/subscriptions/foreign'; tenantId = 'foreign-tenant'; name = 'Foreign' }
+$TenantRows = @(Get-PermissionAuditAzureRows -Paths $Paths -Profile $Profile)
+Assert-True (@($TenantRows | Where-Object { $_.Scope -eq '/subscriptions/foreign' -and $_.Status -eq 'Not audited' }).Count -eq 1 -and
+    @($Script:HttpCalls | Where-Object { $_ -match '/subscriptions/foreign/' }).Count -eq 0) 'Subscriptions outside the Graph tenant must be excluded and reported explicitly.'
+
+# ==================================================
+# ^^^^^ Azure Pagination and Root Scope ^^^^^
+# ==================================================
+
+# ==================================================
+# MARK: Service Roles and Failure Isolation
+# ==================================================
+
+function Get-PIMCRoleGroup
+{
+    param($ResultSize, $ErrorAction)
+    [pscustomobject]@{ Identity = 'PurviewReaders'; Name = 'Purview Readers'; Roles = @('Purview Admin', 'Insider Risk Management Admin', 'Content Explorer Content Viewer'); AdministrativeUnits = @('unit-1') }
+}
+function Get-PIMCRoleGroupMember
+{
+    param($Identity, $ResultSize, $ErrorAction)
+    [pscustomobject]@{ ExchangeObjectId = $Script:TestGroupId; DisplayName = 'Wrong display name intentionally' }
+}
+$PurviewRows = @(Get-PermissionAuditComplianceRows -Groups $Groups -Prefix 'PIMC')
+Assert-True ($PurviewRows.Count -eq 3 -and $PurviewRows[2].RoleName -eq 'Content Explorer Content Viewer' -and $PurviewRows[0].GroupId -eq $Group.id -and $PurviewRows[0].Scope -eq 'Administrative units: unit-1') 'Purview must report every actual role via the Entra object ID, not display-name matching.'
+function Get-PIMXRoleGroup
+{
+    param($ResultSize, $ErrorAction)
+    [pscustomobject]@{ Identity = 'ExchangeReaders'; Name = 'Exchange Readers' }
+}
+function Get-PIMXRoleGroupMember
+{
+    param($Identity, $ResultSize, $ErrorAction)
+    [pscustomobject]@{ ExternalDirectoryObjectId = $Parent.id }
+}
+function Get-PIMXManagementRoleAssignment
+{
+    param($RoleAssignee, $ErrorAction)
+    if ($RoleAssignee -eq 'ExchangeReaders')
+    {
+        [pscustomobject]@{ Identity = 'exchange-assignment'; Role = 'View-Only Recipients'; RecipientReadScope = 'Organization'; Enabled = $false }
+    }
+}
+$ExchangeRows = @(Get-PermissionAuditExchangeRows -Paths $Paths -Prefix 'PIMX')
+Assert-True ($ExchangeRows.Count -eq 1 -and $ExchangeRows[0].AccessPath -match 'Exchange role group' -and $ExchangeRows[0].AssignmentState -match 'Disabled' -and $ExchangeRows[0].AssignedPrincipalId -eq $Parent.id) 'Exchange must find role-group membership through a supported parent security group without presenting disabled assignments as active.'
+$Script:GraphResponses['https://graph.microsoft.com/beta/roleManagement/defender/roleDefinitions'] = @{ value = @(@{ id = 'defender-reader'; displayName = 'Security Reader' }) }
+$Script:GraphResponses['https://graph.microsoft.com/beta/roleManagement/defender/roleAssignments'] = @{ value = @(@{ id = 'defender-assignment'; roleDefinitionId = 'defender-reader'; principalIds = @($Group.id, $Other.id); appScopeIds = @('/workloads/example'); directoryScopeIds = @() }) }
+$DefenderRows = @(Get-PermissionAuditDefenderRows -Groups $Groups)
+Assert-True ($DefenderRows.Count -eq 2 -and $DefenderRows[0].Scope -eq '/workloads/example') 'Defender must handle multiple principals and actual app scopes.'
+$TeamRows = @(Get-PermissionAuditTeamsRows -Groups $Groups)
+Assert-True ($TeamRows.Count -eq 1 -and $TeamRows[0].GroupId -eq $Other.id -and $TeamRows[0].AssignmentState -match 'not an RBAC grant') 'Teams must distinguish a backing group from an assigned security-group RBAC grant.'
+
+# A service that emits one row and then fails must not publish that incomplete service's assignments.
+function Get-PermissionAuditEntraRows
+{
+    param($Groups)
+    New-PermissionAuditRow -Group $Groups[0] -Service 'Entra directory roles' -RoleName 'Unverified partial role'
+    throw 'Directory query failed'
+}
+$Collected = @(Invoke-PermissionAuditCollectors -Groups $Groups -Paths $Paths -Services @('Entra directory roles', 'Teams permissions') -Context $Context)
+Assert-True (@($Collected | Where-Object { $_.Service -eq 'Entra directory roles' -and $_.RecordType -eq 'Assignment' }).Count -eq 0) 'Failed service must discard its partial assignments.'
+Assert-True (@($Collected | Where-Object { $_.Service -eq 'Entra directory roles' -and $_.Status -eq 'Not audited' -and $_.Details -match 'Directory query failed' }).Count -eq 1) 'Failed service must export a meaningful coverage error.'
+Assert-True (@($Collected | Where-Object { $_.Service -eq 'Teams permissions' -and $_.RecordType -eq 'Assignment' }).Count -eq 1) 'A failed service must not prevent independent collectors.'
+. ([scriptblock]::Create($Definitions['Get-PermissionAuditEntraRows']))
+Assert-Fails { Invoke-PermissionAuditRead -Service 'Example' -Operation 'Read example' -Action { throw 'Read failed' } } 'Read failed'
+Assert-True ($Script:ReportApiRequests[$Script:ReportApiRequests.Count - 1].Outcome -eq 'Failed') 'Read failures must remain in diagnostics.'
+
+# ==================================================
+# ^^^^^ Service Roles and Failure Isolation ^^^^^
+# ==================================================
+
+# ==================================================
+# MARK: Connection Boundaries and Additional Services
+# ==================================================
+
+function Get-Module
+{
+    param([switch]$ListAvailable, $Name)
+    if ($Name -ne 'ImportExcel') { [pscustomobject]@{ Name = $Name; Version = [version]'3.2.0' } }
+}
+function Import-Module { param($Name, $MinimumVersion, $ErrorAction) }
+$Script:ConnectedAzure = $Profile
+function Get-AzContext { param($ErrorAction) return $Script:ConnectedAzure }
+function Connect-AzAccount { throw 'Unexpected Azure sign-in in an offline test.' }
+$VerifiedProfile = Connect-PermissionAuditAzure -Context $Context
+Assert-True ($VerifiedProfile.Tenant.Id -eq $TenantId -and $Script:PermissionAuditConnections[0].TenantId -eq $TenantId) 'Azure connection must retain a verified tenant snapshot.'
+$Script:ServiceConnections = @([pscustomobject]@{
+    ModulePrefix = 'PIMC'; State = 'Connected'; TenantID = 'wrong-tenant'
+    IsEopSession = $true; UserPrincipalName = $Context.Account; ConnectionUri = 'https://example.ps.compliance.protection.outlook.com'
+})
+function Get-ConnectionInformation { param($ErrorAction) return $Script:ServiceConnections }
+function Connect-IPPSSession { throw 'Unexpected Purview sign-in in an offline test.' }
+Assert-Fails { Connect-PermissionAuditExchange -Context $Context -Compliance } 'Cannot verify'
+$Script:ServiceConnections[0].TenantID = $TenantId
+Assert-True ((Connect-PermissionAuditExchange -Context $Context -Compliance) -eq 'PIMC') 'Purview must use its dedicated prefix with verified tenant and service type.'
+$Script:ServiceConnections[0].IsEopSession = $false
+Assert-Fails { Connect-PermissionAuditExchange -Context $Context -Compliance } 'Cannot verify'
+$Script:ServiceConnections[0].IsEopSession = $true
+$OriginalGraphContext = $Script:TestGraphContext
+$Script:TestGraphContext = [pscustomobject]@{ TenantId = 'wrong-tenant'; Account = $Context.Account; Environment = 'Global'; Scopes = $Context.Scopes }
+Assert-Fails { Request-PermissionAuditGraphScopes -ExpectedContext $Context -Scopes @() } 'changed'
+$Script:TestGraphContext = $OriginalGraphContext
+
+$Script:GraphResponses['https://graph.microsoft.com/v1.0/sites/root?$select=webUrl'] = @{ webUrl = 'https://example.sharepoint.com' }
+function Connect-SPOService { param($Url, $ErrorAction) $Script:ConnectedSharePointUrl = $Url }
+function Get-SPOSite
+{
+    param($Limit, $ErrorAction)
+    [pscustomobject]@{ Url = 'https://example.sharepoint.com/sites/good' }
+    [pscustomobject]@{ Url = 'https://example.sharepoint.com/sites/denied' }
+}
+function Get-SPOSiteGroup
+{
+    param($Site, $Limit, $ErrorAction)
+    if ($Site -match '/denied$') { throw 'Site access denied' }
+    [pscustomobject]@{ Id = 1; Title = 'Site Readers'; Roles = @('Read') }
+}
+function Get-SPOUser
+{
+    param($Site, $Group, $Limit, $ErrorAction)
+    [pscustomobject]@{ LoginName = 'c:0t.c|tenant|33333333-3333-3333-3333-333333333333' }
+    [pscustomobject]@{ LoginName = 'c:0o.c|federateddirectoryclaimprovider|22222222-2222-2222-2222-222222222222' }
+    [pscustomobject]@{ LoginName = 'i:0#.f|membership|user@example.invalid' }
+}
+Assert-Fails { Get-PermissionAuditSharePointRows -Paths $Paths -AdminUrl 'https://other-admin.sharepoint.com' } 'admin URL must'
+$SharePointRows = @(Get-PermissionAuditSharePointRows -Paths $Paths -AdminUrl 'https://example-admin.sharepoint.com')
+$SharePointAssignments = @($SharePointRows | Where-Object { $_.RecordType -eq 'Assignment' })
+Assert-True ($SharePointAssignments.Count -eq 1 -and $SharePointAssignments[0].RoleName -eq 'Read' -and $SharePointAssignments[0].AccessPath -match 'SharePoint group Site Readers') 'SharePoint must resolve actual tenant security-group claims through site groups without inferring grants for unrelated claim types.'
+Assert-True (@($SharePointRows | Where-Object { $_.Status -eq 'Not audited' -and $_.Scope -match '/denied$' -and $_.Details -match 'Site access denied' }).Count -eq 1) 'SharePoint site failures must preserve successful sites and explicit failed-site coverage.'
+function Get-AzAccessToken
+{
+    param($ResourceUrl, $TenantId, $DefaultProfile, $ErrorAction)
+    if ($ResourceUrl -notin @('https://api.powerplatform.com/', 'https://purview.azure.net', '499b84ac-1321-427f-aa17-267ca6975798')) { throw 'Wrong token audience.' }
+    if ($TenantId -ne $Script:TestGraphContext.TenantId -or $DefaultProfile.Tenant.Id -ne $TenantId) { throw 'Wrong token tenant.' }
+    [pscustomobject]@{ Token = ConvertTo-SecureString 'offline-mock-token' -AsPlainText -Force }
+}
+$Script:PowerPlatformMalformed = $false
+function Invoke-RestMethod
+{
+    param($Method, $Uri, $Headers, $ErrorAction)
+    if ($Method -ne 'Get' -or $Headers.Authorization -ne 'Bearer offline-mock-token') { throw 'Invalid authenticated read.' }
+    if ($Uri -match '/roleDefinitions\?')
+    {
+        [pscustomobject]@{ value = @([pscustomobject]@{ roleDefinitionId = 'pp-reader'; roleDefinitionName = 'Power Platform reader' }) }
+    }
+    elseif ($Script:PowerPlatformMalformed)
+    {
+        [pscustomobject]@{ value = @([pscustomobject]@{ roleDefinitionId = 'pp-reader'; permissions = @('Read') }) }
+    }
+    else
+    {
+        [pscustomobject]@{ value = @([pscustomobject]@{ principalObjectId = $Script:TestGroupId; roleAssignmentId = 'pp-assignment'; scope = "/tenants/$TenantId"; roleDefinitionId = 'pp-reader' }) }
+    }
+}
+$PowerPlatformRows = @(Get-PermissionAuditPowerPlatformRows -Groups $Groups -Profile $Profile)
+Assert-True ($PowerPlatformRows.Count -eq 1 -and $PowerPlatformRows[0].RoleName -eq 'Power Platform reader' -and $PowerPlatformRows[0].Scope -eq "/tenants/$TenantId") 'Power Platform must retain the role name, principal, and original scope using the proper token audience.'
+$Script:PowerPlatformMalformed = $true
+Assert-Fails { Get-PermissionAuditPowerPlatformRows -Groups $Groups -Profile $Profile } 'incomplete assignment'
+Assert-True (-not (($Script:ReportApiRequests | ConvertTo-Json -Depth 6) -match 'offline-mock-token')) 'Service diagnostics must not contain bearer tokens.'
+$SavedApiRequests = $Script:ReportApiRequests.ToArray()
+$SavedServiceConnections = $Script:PermissionAuditConnections.ToArray()
+
+# ==================================================
+# ^^^^^ Connection Boundaries and Additional Services ^^^^^
+# ==================================================
+
+# ==================================================
+# MARK: Expanded Role Collectors
+# ==================================================
+
+$IntuneUri = 'https://graph.microsoft.com/v1.0/deviceManagement/roleAssignments'
+$Script:GraphResponses[$IntuneUri] = @{ value = @(
+    @{ id = 'intune-role'; displayName = 'Helpdesk'; members = @($Group.id); resourceScopes = @($Parent.id) },
+    @{ id = 'scope-only'; members = @($Parent.id); resourceScopes = @($Group.id) }
+) }
+$Script:GraphResponses["$IntuneUri/intune-role/roleDefinition"] = @{ id = 'intune-definition'; displayName = 'Help Desk Operator' }
+$IntuneRows = @(Get-PermissionAuditIntuneRows -Groups @($Group))
+Assert-True ($IntuneRows.Count -eq 1 -and $IntuneRows[0].RoleName -eq 'Help Desk Operator' -and $IntuneRows[0].AssignedPrincipalId -eq $Group.id -and $IntuneRows[0].Scope -match $Parent.id) 'Intune must match role member groups, never mistake resource scope groups for administrators.'
+$Script:GraphResponses[$IntuneUri].value[0].resourceScopes = @()
+$IntuneUnscoped = @(Get-PermissionAuditIntuneRows -Groups @($Group))
+Assert-True ($IntuneUnscoped[0].Scope -match 'not returned' -and $IntuneUnscoped[0].Scope -notmatch 'tenant-wide') 'Missing Intune resource scopes must remain explicitly unknown.'
+$Script:GraphResponses[$IntuneUri].value[0].members = $null
+Assert-Fails { Get-PermissionAuditIntuneRows -Groups @($Group) } 'without ID or member'
+$Script:GraphResponses[$IntuneUri].value[0].members = @($Group.id)
+$CloudRoot = 'https://graph.microsoft.com/beta/roleManagement/cloudPc'
+$Script:GraphResponses["$CloudRoot/roleDefinitions"] = @{ value = @(@{ id = 'cloud-reader'; displayName = 'Cloud PC Reader' }) }
+$Script:GraphResponses["$CloudRoot/roleAssignments"] = @{ value = @(@{ id = 'cloud-assignment'; roleDefinitionId = 'cloud-reader'; principalIds = @($Group.id, $Other.id); directoryScopeIds = @('/'); appScopeIds = @('/scope/example') }) }
+$CloudRows = @(Get-PermissionAuditCloudPcRows -Groups $Groups)
+Assert-True ($CloudRows.Count -eq 2 -and $CloudRows[0].RoleName -eq 'Cloud PC Reader' -and $CloudRows[0].Scope -eq '/; /scope/example') 'Cloud PC must support multiple group principals and preserve both provider scope types.'
+$Expanded = @(Invoke-PermissionAuditCollectors -Groups $Groups -Paths $Paths -Services @('Microsoft Intune RBAC', 'Windows 365 / Cloud PC RBAC') -Context $Context)
+Assert-True (@($Expanded | Where-Object { $_.RecordType -eq 'Assignment' }).Count -eq 3 -and @($Expanded | Where-Object { $_.Status -eq 'Not audited' }).Count -eq 0) 'Dispatcher must request the correct scopes and invoke both new Graph collectors.'
+
+$Script:FabricTenantId = $TenantId
+function Connect-PowerBIServiceAccount
+{
+    param($Environment, $ErrorAction)
+    if ($Environment -ne 'Public') { throw 'Unexpected Power BI environment.' }
+    [pscustomobject]@{ TenantId = $Script:FabricTenantId; UserName = 'audit@example.invalid' }
+}
+function Get-PowerBIWorkspace
+{
+    param($Scope, [switch]$All, $ErrorAction)
+    if ($Scope -ne 'Organization' -or -not $All) { throw 'Workspace enumeration must not truncate to default page size.' }
+    [pscustomobject]@{ Id = 'workspace-good'; Name = 'Finance' }
+    [pscustomobject]@{ Id = 'workspace-denied'; Name = 'Restricted' }
+}
+function Invoke-PowerBIRestMethod
+{
+    param($Url, $Method, $ErrorAction)
+    if ($Method -ne 'Get') { throw 'Unexpected Power BI mutation.' }
+    if ($Url -match 'workspace-denied') { throw 'Workspace access denied' }
+    @{ value = @(
+        @{ principalType = 'Group'; graphId = $Script:TestGroupId; groupUserAccessRight = 'Admin' },
+        @{ principalType = 'User'; graphId = $Script:TestGroupId; groupUserAccessRight = 'Admin' }
+    ) } | ConvertTo-Json -Depth 5
+}
+$FabricRows = @(Get-PermissionAuditFabricRows -Groups $Groups -Context $Context)
+Assert-True (@($FabricRows | Where-Object { $_.RecordType -eq 'Assignment' -and $_.RoleName -eq 'Admin' -and $_.RoleGroup -eq 'Finance' }).Count -eq 1 -and
+    @($FabricRows | Where-Object { $_.Status -eq 'Not audited' -and $_.Scope -match 'workspace-denied' }).Count -eq 1) 'Fabric must retain good workspace group roles, ignore users and expose failed workspace queries.'
+$Script:FabricTenantId = 'wrong-tenant'
+Assert-Fails { Get-PermissionAuditFabricRows -Groups $Groups -Context $Context } 'different or unverifiable tenant'
+$Script:FabricTenantId = $TenantId
+
+$Script:WebResponses = @{}
+$Script:WebCalls = [System.Collections.Generic.List[string]]::new()
+function Invoke-WebRequest
+{
+    param([switch]$UseBasicParsing, $Method, $Uri, $MaximumRedirection, $Headers, $ErrorAction)
+    if ($Method -ne 'Get' -or $Headers.Authorization -ne 'Bearer offline-mock-token' -or $MaximumRedirection -ne 0) { throw 'Unsafe authenticated web request.' }
+    $Script:WebCalls.Add($Uri)
+    if (-not $Script:WebResponses.ContainsKey($Uri)) { throw "Unexpected web read: $Uri" }
+    $Response = $Script:WebResponses[$Uri]
+    [pscustomobject]@{ Content = $Response.Body | ConvertTo-Json -Depth 20 -Compress; Headers = $Response.Headers }
+}
+Assert-Fails { Get-PermissionAuditEndpoints -Text 'https://dev.azure.com/org?secret=example' -Kind AzureDevOps } 'Invalid'
+Assert-Fails { Get-PermissionAuditEndpoints -Text 'https://untrusted.invalid/org' -Kind AzureDevOps } 'must be'
+Assert-Fails { Get-PermissionAuditEndpoints -Text 'https://account.purview.azure.com/path' -Kind Purview } 'must be'
+Assert-True (@(Get-PermissionAuditEndpoints -Text 'https://dev.azure.com/example; https://dev.azure.com/example/' -Kind AzureDevOps).Count -eq 1) 'Endpoint lists must normalize and deduplicate explicitly supplied organizations.'
+
+$DevOpsRoot = 'https://dev.azure.com/example'
+$DevOpsGraph = 'https://vssps.dev.azure.com/example'
+$DevOpsGroupUri = "$DevOpsGraph/_apis/graph/groups?api-version=7.1-preview.1"
+$Script:WebResponses[$DevOpsGroupUri] = @{ Body = @{ value = @(@{ origin = 'aad'; originId = $Group.id; descriptor = 'aad.root' }) }; Headers = @{ 'X-MS-ContinuationToken' = 'page2' } }
+$Script:WebResponses["$DevOpsGroupUri&continuationToken=page2"] = @{ Body = @{ value = @(@{ origin = 'vsts'; originId = 'local'; descriptor = 'vssgp.parent' }) }; Headers = @{} }
+foreach ($Descriptor in @('aad.root', 'vssgp.parent'))
+{
+    $Script:WebResponses["$DevOpsGraph/_apis/identities?subjectDescriptors=$Descriptor&queryMembership=None&api-version=7.1"] = @{
+        Body = @{ value = @(@{ descriptor = "Legacy;$Descriptor"; subjectDescriptor = $Descriptor }) }; Headers = @{}
+    }
+    $Container = if ($Descriptor -eq 'aad.root') { 'vssgp.parent' } else { 'aad.root' }
+    $Script:WebResponses["$DevOpsGraph/_apis/graph/memberships/${Descriptor}?direction=up&depth=1&api-version=7.1-preview.1"] = @{
+        Body = @{ value = @(@{ memberDescriptor = $Descriptor; containerDescriptor = $Container }) }; Headers = @{}
+    }
+}
+$Actions = @(@{ bit = 1; name = 'Read'; displayName = 'Read' }, @{ bit = 2; name = 'Write'; displayName = 'Write' })
+$Script:WebResponses["$DevOpsRoot/_apis/securitynamespaces?api-version=7.1"] = @{
+    Body = @{ value = @(@{ namespaceId = 'namespace-good'; name = 'Project'; actions = $Actions }, @{ namespaceId = 'namespace-denied'; name = 'Denied'; actions = $Actions }) }; Headers = @{}
+}
+foreach ($Descriptor in @('aad.root', 'vssgp.parent'))
+{
+    $Legacy = "Legacy;$Descriptor"
+    $Encoded = [uri]::EscapeDataString($Legacy)
+    $Allow = if ($Descriptor -eq 'vssgp.parent') { 1 } else { 0 }
+    $Deny = if ($Descriptor -eq 'vssgp.parent') { 2 } else { 0 }
+    $Script:WebResponses["$DevOpsRoot/_apis/accesscontrollists/namespace-good?descriptors=$Encoded&includeExtendedInfo=true&api-version=7.1"] = @{
+        Body = @{ value = @(@{ token = 'project-token'; inheritPermissions = $true; acesDictionary = @{ $Legacy = @{ descriptor = $Legacy; allow = $Allow; deny = $Deny; extendedInfo = @{ effectiveAllow = $Allow; effectiveDeny = $Deny } } } }) }; Headers = @{}
+    }
+}
+$DevOpsRows = @(Get-PermissionAuditDevOpsRows -Groups $Groups -Profile $Profile -Endpoints $DevOpsRoot)
+$DevOpsAssignments = @($DevOpsRows | Where-Object { $_.RecordType -eq 'Assignment' })
+Assert-True ($DevOpsAssignments.Count -eq 2 -and $DevOpsAssignments[0].AccessPath -match 'aad.root -> vssgp.parent' -and
+    $DevOpsAssignments[0].AssignedPrincipalId -eq 'Legacy;vssgp.parent' -and @($DevOpsAssignments | Where-Object { $_.AssignmentState -eq 'Deny recorded' }).Count -eq 1) 'DevOps must resolve Graph to legacy descriptors, terminate parent cycles and distinguish allow from deny bits.'
+Assert-True ($Script:WebCalls.Contains("$DevOpsGroupUri&continuationToken=page2") -and @($DevOpsRows | Where-Object { $_.Status -eq 'Not audited' -and $_.Scope -match 'Denied' }).Count -eq 1) 'DevOps header pagination and independent namespace failures must be retained.'
+$ParentAclUri = "$DevOpsRoot/_apis/accesscontrollists/namespace-good?descriptors=$([uri]::EscapeDataString('Legacy;vssgp.parent'))&includeExtendedInfo=true&api-version=7.1"
+$Script:WebResponses[$ParentAclUri].Body.value[0].acesDictionary['Legacy;vssgp.parent'].allow = 4
+$UnknownDevOpsBits = @(Get-PermissionAuditDevOpsRows -Groups $Groups -Profile $Profile -Endpoints $DevOpsRoot)
+Assert-True (@($UnknownDevOpsBits | Where-Object { $_.RecordType -eq 'Assignment' }).Count -eq 0 -and
+    @($UnknownDevOpsBits | Where-Object { $_.Status -eq 'Not audited' -and $_.Details -match 'permission bits not described' }).Count -eq 1) 'Unknown DevOps permission bits must invalidate that namespace instead of silently omitting permissions or publishing partial grants.'
+$Script:WebResponses[$ParentAclUri].Body.value[0].acesDictionary['Legacy;vssgp.parent'].allow = 1
+$Script:WebResponses["$DevOpsGroupUri&continuationToken=page2"].Headers = @{ 'X-MS-ContinuationToken' = 'page2' }
+Assert-Fails { Get-PermissionAuditWebCollection -Uri $DevOpsGroupUri -Service DevOps -Profile $Profile -Audience '499b84ac-1321-427f-aa17-267ca6975798' } 'pagination URL'
+$Script:WebResponses["$DevOpsGroupUri&continuationToken=page2"].Headers = @{}
+$Script:WebResponses[$DevOpsGroupUri].Headers = @{}
+$Script:WebResponses[$DevOpsGroupUri].Body.nextLink = 'https://untrusted.invalid/steal'
+Assert-Fails { Get-PermissionAuditWebCollection -Uri $DevOpsGroupUri -Service DevOps -Profile $Profile -Audience '499b84ac-1321-427f-aa17-267ca6975798' } 'pagination URL'
+$Script:WebResponses[$DevOpsGroupUri].Body.nextLink = 'https://vssps.dev.azure.com/other/_apis/graph/groups'
+Assert-Fails { Get-PermissionAuditWebCollection -Uri $DevOpsGroupUri -Service DevOps -Profile $Profile -Audience '499b84ac-1321-427f-aa17-267ca6975798' } 'pagination URL'
+$Script:WebResponses[$DevOpsGroupUri].Body.Remove('nextLink')
+$Script:WebResponses[$DevOpsGroupUri].Headers = @{ 'X-MS-ContinuationToken' = 'page2' }
+
+$PurviewEndpoint = 'https://example.purview.azure.com'
+$MetadataRolesUri = "$PurviewEndpoint/policyStore/metadataRoles?api-version=2021-07-01-preview"
+$MetadataPoliciesUri = "$PurviewEndpoint/policyStore/metadataPolicies?api-version=2021-07-01-preview"
+$Script:WebResponses[$MetadataRolesUri] = @{ Body = @{ values = @(@{ id = 'metadata-reader'; name = 'reader'; properties = @{ friendlyName = 'Data Reader' } }) }; Headers = @{} }
+$PrincipalClause = @{ attributeName = 'principal.microsoft.groups'; attributeValueIncludedIn = @($Group.id) }
+$RoleClause = @{ attributeName = 'derived.purview.role'; attributeValueIncludes = 'metadata-reader'; fromRule = 'metadata-reader' }
+$InheritedClause = @{ attributeName = 'derived.purview.permission'; fromRule = 'parent-rule'; attributeValueIncludes = 'parent-rule' }
+$ExcludedClause = @{ attributeName = 'principal.microsoft.id'; attributeValueExcludedIn = @($Group.id) }
+$Policy = @{ id = 'policy1'; properties = @{ collection = @{ referenceName = 'collection1' }; parentCollectionName = 'parent'; attributeRules = @(
+    @{ id = 'reader-rule'; dnfCondition = @(@($PrincipalClause, $RoleClause), @($InheritedClause), @($ExcludedClause, $RoleClause)) }
+) } }
+$Script:WebResponses[$MetadataPoliciesUri] = @{ Body = @{ values = @($Policy); nextLink = "$PurviewEndpoint/policyStore/metadataPolicies?next=2" }; Headers = @{} }
+$Script:WebResponses["$PurviewEndpoint/policyStore/metadataPolicies?next=2"] = @{ Body = @{ values = @() }; Headers = @{} }
+$DataMapRows = @(Get-PermissionAuditPurviewDataMapRows -Groups $Groups -Profile $Profile -Endpoints $PurviewEndpoint)
+$DataMapAssignments = @($DataMapRows | Where-Object { $_.RecordType -eq 'Assignment' })
+Assert-True ($DataMapAssignments.Count -eq 1 -and $DataMapAssignments[0].RoleName -eq 'Data Reader' -and $DataMapAssignments[0].Scope -eq "$PurviewEndpoint/collections/collection1" -and
+    $DataMapAssignments[0].Conditions -match 'principal.microsoft.groups' -and $DataMapAssignments[0].AssignmentState -match 'policy observed') 'Purview must match group clauses, resolve metadata roles and retain DNF conditions without inventing inherited/excluded grants.'
+$PortalEndpoint = 'https://api.purview-service.microsoft.com'
+$Script:WebResponses["$PortalEndpoint/policystore/metadataroles?api-version=2021-07-01"] = @{ Body = $Script:WebResponses[$MetadataRolesUri].Body; Headers = @{} }
+$Script:WebResponses["$PortalEndpoint/policystore/metadataPolicies?api-version=2021-07-01"] = @{ Body = @{ values = @($Policy) }; Headers = @{} }
+$PortalRows = @(Get-PermissionAuditPurviewDataMapRows -Groups $Groups -Profile $Profile -Endpoints $PortalEndpoint)
+Assert-True (@($PortalRows | Where-Object { $_.RecordType -eq 'Assignment' -and $_.Scope -eq "$PortalEndpoint/collections/collection1" }).Count -eq 1) 'The documented new Purview portal endpoint must use its supported policy API version and path.'
+$Script:WebResponses[$MetadataRolesUri].Body = @{ value = @() }
+$FailedDataMap = @(Get-PermissionAuditPurviewDataMapRows -Groups $Groups -Profile $Profile -Endpoints $PurviewEndpoint)
+Assert-True ($FailedDataMap.Count -eq 1 -and $FailedDataMap[0].Status -eq 'Not audited' -and $FailedDataMap[0].Details -match 'invalid values collection') 'Malformed Purview collection envelopes must fail explicitly, not masquerade as zero permissions.'
+$Script:WebResponses[$MetadataRolesUri].Body = @{ values = @(@{ id = 'metadata-reader'; name = 'reader'; properties = @{ friendlyName = 'Data Reader' } }) }
+$EndpointDispatch = @(Invoke-PermissionAuditCollectors -Groups $Groups -Paths $Paths -Services @('Azure DevOps permissions', 'Purview Data Map / catalog roles', 'Fabric / Power BI workspace roles') -Context $Context -DevOpsEndpoints $DevOpsRoot -PurviewEndpoints $PurviewEndpoint)
+Assert-True (@($EndpointDispatch | Where-Object { $_.RecordType -eq 'Assignment' }).Count -eq 4) 'Dispatcher must pass entered endpoint lists and verified contexts to all new service collectors.'
+Assert-True (-not (($Script:ReportApiRequests | ConvertTo-Json -Depth 6) -match 'offline-mock-token')) 'Expanded HTTP collectors must keep tokens out of recorded diagnostics.'
+Assert-True (@($Script:ReportApiRequests | Where-Object { $_.Uri -match 'continuationToken=\[REDACTED\]' }).Count -gt 0 -and
+    @($Script:ReportApiRequests | Where-Object { $_.Uri -match 'continuationToken=page2' }).Count -eq 0) 'DevOps continuation tokens must be redacted in reusable API diagnostics.'
+$SavedApiRequests = $Script:ReportApiRequests.ToArray()
+$SavedServiceConnections = $Script:PermissionAuditConnections.ToArray()
+
+# ==================================================
+# ^^^^^ Expanded Role Collectors ^^^^^
+# ==================================================
+
+# ==================================================
+# MARK: Permission Audit GUI Layout
+# ==================================================
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+foreach ($Name in @('Add-UiLabel', 'Add-UiTextBox', 'Set-UiButtonStyle'))
+{
+    $Function = $Ast.Find({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq $Name }, $true)
+    . ([scriptblock]::Create($Function.Extent.Text))
+}
+$ServicesAssignment = $Ast.Find({
+    param($Node)
+    $Node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $Node.Left.Extent.Text -eq '$Script:PermissionAuditServices'
+}, $true)
+. ([scriptblock]::Create($ServicesAssignment.Extent.Text))
+$OptionalServicesAssignment = $Ast.Find({
+    param($Node)
+    $Node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $Node.Left.Extent.Text -eq '$Script:PermissionAuditOptionalServices'
+}, $true)
+. ([scriptblock]::Create($OptionalServicesAssignment.Extent.Text))
+$Source = [System.IO.File]::ReadAllText($ScriptPath)
+$Start = $Source.IndexOf('$Script:MainForm = New-Object System.Windows.Forms.Form')
+$End = $Source.IndexOf('# ^^^^^ Main Window and Connection Controls ^^^^^', $Start)
+. ([scriptblock]::Create($Source.Substring($Start, $End - $Start)))
+try
+{
+    foreach ($Title in @('Create one group', 'Bulk create', 'Assignments'))
+    {
+        $Tab = New-Object System.Windows.Forms.TabPage
+        $Tab.Text = $Title
+        $Script:TabControl.TabPages.Add($Tab)
+    }
+    $Start = $Source.IndexOf('$PermissionAuditTab = New-Object System.Windows.Forms.TabPage')
+    $End = $Source.IndexOf('# ^^^^^ Permission Audit Tab ^^^^^', $Start)
+    . ([scriptblock]::Create($Source.Substring($Start, $End - $Start)))
+    $Start = $Source.IndexOf('# MARK: Permission Audit Selection Events')
+    $End = $Source.IndexOf('# ^^^^^ Permission Audit Selection Events ^^^^^', $Start)
+    . ([scriptblock]::Create($Source.Substring($Start, $End - $Start)))
+    $Script:TabControl.SelectedTab = $PermissionAuditTab
+    [void]$Script:MainForm.Handle
+    [void]$Script:TabControl.Handle
+    [void]$PermissionAuditTab.Handle
+    [void]$Script:PermissionAuditServiceList.Handle
+    foreach ($Size in @($Script:MainForm.MinimumSize, (New-Object System.Drawing.Size(1040, 970))))
+    {
+        $Script:MainForm.Size = $Size
+        $Script:MainForm.PerformLayout()
+        $Script:TabControl.PerformLayout()
+        $PermissionAuditTab.PerformLayout()
+        $PermissionAuditLayout.PerformLayout()
+        $PermissionAuditHeader.PerformLayout()
+        $PermissionAuditFooter.PerformLayout()
+        Assert-True ($PermissionAuditLayout.ClientRectangle.Contains($PermissionAuditFooter.Bounds) -and $Script:PermissionAuditGrid.Height -ge 100) "Audit grid/footer must remain accessible at $Size. Layout=$($PermissionAuditLayout.ClientRectangle); Footer=$($PermissionAuditFooter.Bounds); Grid=$($Script:PermissionAuditGrid.Bounds)."
+        Assert-True ($Script:TabControl.GetTabRect(3).Right -le $Script:TabControl.Width) "Fourth tab must remain visible at $Size."
+        foreach ($Control in $PermissionAuditFooter.Controls)
+        {
+            Assert-True ($PermissionAuditFooter.ClientRectangle.Contains($Control.Bounds)) "Audit button is clipped at $Size."
+        }
+        if ($Size.Width -eq 1040)
+        {
+            Assert-True (-not $PermissionAuditHeader.VerticalScroll.Visible -and -not $PermissionAuditHeader.HorizontalScroll.Visible) 'Audit selections and configuration must not require panel scrolling at the default window size.'
+            for ($Index = 0; $Index -lt $Script:PermissionAuditServiceBoxes.Count; $Index++)
+            {
+                $ServiceRow = $Script:PermissionAuditServiceList.Controls[$Index]
+                $ServiceBox = $Script:PermissionAuditServiceBoxes[$Index]
+                $Service = [string]$ServiceBox.Tag
+                $Caption = $ServiceRow.Controls['ServiceCaption']
+                $Marker = $ServiceRow.Controls['ScopeMarker']
+                $ExpectedMarker = if ($Service -in @('Teams permissions', 'Fabric / Power BI workspace roles')) { 'Scope' }
+                    elseif ($Service -in @('SharePoint site permissions', 'Azure DevOps permissions', 'Purview Data Map / catalog roles')) { 'URL' } else { '' }
+                Assert-True ($Script:PermissionAuditServiceList.ClientRectangle.Contains($ServiceRow.Bounds) -and
+                    @($ServiceRow.Controls | Where-Object { -not $ServiceRow.ClientRectangle.Contains($_.Bounds) }).Count -eq 0) "Service selection $Index is clipped or requires scrolling."
+                Assert-True ($Caption.Text -eq $Service -and -not $Caption.Font.Bold -and $ServiceBox.AccessibleName -eq $Service) "Service $Index must retain its normal-weight caption and accessible dispatcher identity."
+                Assert-True (($ExpectedMarker -and $Marker.Text -eq $ExpectedMarker -and $Marker.Font.Bold) -or
+                    (-not $ExpectedMarker -and $null -eq $Marker)) "Only optional service $Index prefixes should display bold Scope/URL without brackets."
+                $CaptionSize = [System.Windows.Forms.TextRenderer]::MeasureText($Caption.Text, $Caption.Font)
+                Assert-True ($CaptionSize.Width -le $Caption.Width -and $CaptionSize.Height -le $Caption.Height) "Service caption $Index is truncated inside its audit row."
+            }
+            foreach ($Control in $PermissionAuditHeader.Controls)
+            {
+                Assert-True ($PermissionAuditHeader.ClientRectangle.Contains($Control.Bounds)) 'Default audit configuration must fit entirely above the results.'
+            }
+        }
+        else
+        {
+            Assert-True $PermissionAuditHeader.VerticalScroll.Visible 'Smaller windows must retain scrolling so all audit selections remain accessible.'
+        }
+    }
+    $SelectionBitmap = [System.Drawing.Bitmap]::new($Script:PermissionAuditServiceList.Width, $Script:PermissionAuditServiceList.Height)
+    try
+    {
+        $Script:PermissionAuditServiceList.DrawToBitmap($SelectionBitmap, $Script:PermissionAuditServiceList.ClientRectangle)
+    }
+    finally { $SelectionBitmap.Dispose() }
+    $ExpectedDefaultServices = @(
+        'Entra directory roles'
+        'Azure resource RBAC'
+        'Microsoft Intune RBAC'
+        'Windows 365 / Cloud PC RBAC'
+        'Microsoft Purview compliance RBAC'
+        'Exchange Online RBAC'
+        'Microsoft Defender RBAC'
+        'Power Platform permissions'
+        'Enterprise application role assignments'
+    )
+    $DefaultSelectionDifference = @(Compare-Object -ReferenceObject $ExpectedDefaultServices `
+        -DifferenceObject @($Script:PermissionAuditServiceBoxes | Where-Object { $_.Checked } | ForEach-Object { [string]$_.Tag }))
+    Assert-True ($DefaultSelectionDifference.Count -eq 0 -and $Script:PermissionAuditServiceBoxes.Count -eq $Script:PermissionAuditServices.Count -and
+        $Script:PermissionAuditGrid.Columns.Count -eq @($PurviewRows[0].PSObject.Properties).Count) 'GUI must default to tenant-level RBAC/app-role collectors while keeping all optional site/workspace/organization collectors and result columns available.'
+    Assert-True ($Script:PermissionAuditServiceList.Controls[7].Left -gt $Script:PermissionAuditServiceList.Controls[0].Left) 'Audit selections must retain two visible columns.'
+    Assert-True (($Script:PermissionAuditServices[9..13] -join '|') -eq
+        'Fabric / Power BI workspace roles|Teams permissions|SharePoint site permissions|Azure DevOps permissions|Purview Data Map / catalog roles') 'Teams/Fabric must be grouped together after the tenant-level collectors, followed by the three URL-required collectors.'
+    $FabricBounds = $Script:PermissionAuditServiceList.Controls[9].Bounds
+    $TeamsBounds = $Script:PermissionAuditServiceList.Controls[10].Bounds
+    Assert-True ($FabricBounds.X -eq $TeamsBounds.X -and $FabricBounds.Bottom -eq $TeamsBounds.Top) 'Teams/Fabric scope selections must be visually adjacent in the same column.'
+    $TeamsRow = $Script:PermissionAuditServiceList.Controls[10]
+    $LabelClick = [System.Windows.Forms.Label].GetMethod('OnClick', [System.Reflection.BindingFlags]'Instance,NonPublic')
+    [void]$LabelClick.Invoke($TeamsRow.Controls['ServiceCaption'], @([System.EventArgs]::Empty))
+    Assert-True ($Script:PermissionAuditServiceBoxes[10].Checked) 'Clicking a service caption must check its associated service.'
+    [void]$LabelClick.Invoke($TeamsRow.Controls['ScopeMarker'], @([System.EventArgs]::Empty))
+    Assert-True (-not $Script:PermissionAuditServiceBoxes[10].Checked) 'Clicking a bold scope marker must toggle the same service.'
+    $Script:PermissionAuditServiceList.Enabled = $false
+    [void]$LabelClick.Invoke($TeamsRow.Controls['ScopeMarker'], @([System.EventArgs]::Empty))
+    Assert-True (-not $Script:PermissionAuditServiceBoxes[10].Checked) 'Disabled audit selections must not change through label clicks.'
+    $Script:PermissionAuditServiceList.Enabled = $true
+    foreach ($ServiceBox in $Script:PermissionAuditServiceBoxes)
+    {
+        $ServiceBox.Checked = $ServiceBox.Tag -eq 'Teams permissions'
+    }
+    Assert-True ($Script:PermissionAuditServiceBoxes[10].Tag -eq 'Teams permissions' -and $TeamsRow.Controls['ScopeMarker'].Font.Bold -and
+        $TeamsRow.Controls['ScopeMarker'].Text -eq 'Scope') 'Selecting an optional collector must retain its bold marker and original dispatcher identifier.'
+    $ScopeLegendLabel = $PermissionAuditHint.Controls['Scope']
+    $UrlLegendLabel = $PermissionAuditHint.Controls['URL']
+    $ScopeDescription = $PermissionAuditHint.Controls['ScopeDescription']
+    $UrlDescription = $PermissionAuditHint.Controls['URLDescription']
+    Assert-True ($ScopeLegendLabel.Text -eq 'Scope:' -and $ScopeLegendLabel.Font.Bold -and $UrlLegendLabel.Text -eq 'URL:' -and $UrlLegendLabel.Font.Bold -and
+        -not $ScopeDescription.Font.Bold -and -not $UrlDescription.Font.Bold) 'Only the Scope and URL words in the legend must be bold; descriptions must retain normal text.'
+    Assert-True ($ScopeLegendLabel.Top -eq $ScopeDescription.Top -and $UrlLegendLabel.Top -eq $UrlDescription.Top -and
+        $ScopeDescription.Bottom -le $UrlDescription.Top -and $ScopeDescription.Text -match '^Teams/Fabric.*no URL input' -and
+        $UrlDescription.Text -match '^SharePoint/DevOps/Purview.*enter endpoint URLs') 'Scope and URL legend descriptions must remain on separate lines with the same scope guidance.'
+    foreach ($LegendControl in $PermissionAuditHint.Controls)
+    {
+        $LegendSize = [System.Windows.Forms.TextRenderer]::MeasureText($LegendControl.Text, $LegendControl.Font)
+        Assert-True ($PermissionAuditHint.ClientRectangle.Contains($LegendControl.Bounds) -and $LegendSize.Width -le $LegendControl.Width -and
+            $LegendSize.Height -le $LegendControl.Height) 'Every legend label and description must fit without clipping.'
+    }
+    $Script:AuditBrowseButton = [pscustomobject]@{ Enabled = $true }
+    function Assert-GraphReady {}
+    function Show-Message { param($Message, $Title, $Icon) throw "Unexpected GUI failure: $Message" }
+    $AuditFunction = $Ast.Find({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq 'Invoke-CrossServicePermissionAudit' }, $true)
+    $Confirmation = $AuditFunction.Body.Find({ param($Node) $Node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $Node.Member.Value -eq 'Show' }, $true)
+    . ([scriptblock]::Create($AuditFunction.Extent.Text.Replace($Confirmation.Extent.Text, '[System.Windows.Forms.DialogResult]::Yes')))
+    Invoke-CrossServicePermissionAudit
+    Assert-True ($Script:PermissionAuditRows.Count -eq 4 -and @($Script:PermissionAuditRows | Where-Object { $_.RecordType -eq 'Group' }).Count -eq 2 -and
+        $Script:PermissionAuditDiagnostics.GroupCount -eq 2 -and $Script:PermissionAuditExportButton.Enabled) 'A completed GUI audit must publish inventory, assignments, coverage and a reusable diagnostics snapshot.'
+    Assert-True ($Script:PermissionAuditDiagnostics.Connection.TenantId -eq $TenantId -and -not $Script:CaptureReportApi -and -not $Script:MainForm.UseWaitCursor) 'The GUI must retain the verified connection and release its operation lock after completion.'
+}
+finally
+{
+    $Script:MainForm.Dispose()
+    if ($Script:PermissionAuditScopeFont) { $Script:PermissionAuditScopeFont.Dispose(); $Script:PermissionAuditScopeFont = $null }
+    $Script:MainForm = $null
+    $Script:PermissionAuditStatus = $null
+}
+
+# ==================================================
+# ^^^^^ Permission Audit GUI Layout ^^^^^
+# ==================================================
+
+# ==================================================
+# MARK: Export Verification
+# ==================================================
+
+$ExportDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('PIM-PermissionAudit-Test-' + [guid]::NewGuid())
+[void](New-Item -Path $ExportDirectory -ItemType Directory)
+try
+{
+    $ExportPath = Join-Path $ExportDirectory '2026-01-01_1200-PIM-Permission-Audit.csv'
+    $Dangerous = New-PermissionAuditRow -Group $Group -Service 'Example' -RoleName '=dangerous' -Scope '/'
+    $Rows = @($Dangerous) + @($Collected)
+    $Diagnostics = [pscustomobject]@{
+        ReportMode = 'CrossServicePermissions'; CompletedUtc = '2026-01-01_120000'
+        Connection = [pscustomobject]@{ TenantId = $TenantId; Account = $Context.Account }
+        ServiceConnections = $SavedServiceConnections; ApiRequests = $SavedApiRequests
+        Coverage = @($Collected | Where-Object { $_.RecordType -eq 'Coverage' })
+    }
+    Write-AssignmentReportFile -Path $ExportPath -Rows $Rows -Diagnostics $Diagnostics
+    $Imported = @(Import-Csv -LiteralPath $ExportPath)
+    $SavedDiagnostics = Get-Content -LiteralPath (Get-ReportDiagnosticsPath -Path $ExportPath) -Raw | ConvertFrom-Json
+    Assert-True ($Imported.Count -eq $Rows.Count -and $Imported[0].RoleName -eq "'=dangerous" -and (Get-Content -LiteralPath $ExportPath -TotalCount 1) -match '^"RecordType"') 'CSV must export audit assignments and coverage with meaningful headers and formula protection.'
+    Assert-True ($SavedDiagnostics.Coverage.Count -eq 2 -and $SavedDiagnostics.Connection.TenantId -eq $TenantId) 'CSV diagnostics must retain coverage and tenant snapshot.'
+    function Get-Module { param([switch]$ListAvailable, $Name) [pscustomobject]@{ Name = 'ImportExcel' } }
+    function Import-Module { param($Name, $ErrorAction) }
+    $Script:ExcelCalls = @()
+    function Export-Excel
+    {
+        param($Path, $WorksheetName, $TableName, $TableStyle, [switch]$AutoSize, [switch]$FreezeTopRow,
+            [switch]$AutoFilter, $NoNumberConversion, $NoHyperLinkConversion)
+        $Input | Out-Null
+        $Script:ExcelCalls += [pscustomobject]@{ Worksheet = $WorksheetName; Style = $TableStyle }
+        Set-Content -LiteralPath $Path -Value 'Mock workbook'
+    }
+    Write-AssignmentReportFile -Path (Join-Path $ExportDirectory '2026-01-01_1200-PIM-Permission-Audit.xlsx') -Rows $Rows -Diagnostics $Diagnostics
+    Assert-True (@($Script:ExcelCalls | Where-Object { $_.Style -ne 'Light21' }).Count -eq 0 -and $Script:ExcelCalls.Count -eq 4) 'New audit worksheets must use Light21 and include service-connection snapshots without changing legacy report styling.'
+}
+finally
+{
+    Remove-Item -LiteralPath $ExportDirectory -Recurse -Force
+}
+Write-Host "Permission audit tests passed ($($Script:Assertions) assertions)."
+
+# ==================================================
+# ^^^^^ Export Verification ^^^^^
+# ==================================================
