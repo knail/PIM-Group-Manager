@@ -47,13 +47,25 @@ Function names use PowerShell-approved verbs. The group-type selection handler i
 
 Configure group properties, PIM policy settings, and optional eligible members.
 
-![Create one group tab with Eligible Assignments and Active Assignments settings](screenshots/create-one-group.png?v=9433ee6df16a)
+![Create one group tab with Eligible Assignments and Active Assignments settings](screenshots/create-one-group.png)
+
+### Bulk create
+
+Import a CSV or XLSX file to create multiple groups.
+
+![Bulk create tab with CSV and XLSX template and import options](screenshots/Bulk_Create.png)
 
 ### Assignments
 
 Query a group, add or remove members, scan all groups, and export report results.
 
-![Assignments tab with single-group actions, all-group reports, and export results](screenshots/assignments.png?v=078942d38a9d)
+![Assignments tab with single-group actions, all-group reports, and export results](screenshots/assignments.png)
+
+### Permission audit
+
+Select services and query cross-service permissions for PIM-managed groups.
+
+![Permission audit tab with service selections and audit results](screenshots/Permission-audit.png)
  
 ---
  
