@@ -274,7 +274,7 @@ function Get-SPOSiteGroup
 {
     param($Site, $Limit, $ErrorAction)
     if ($Site -match '/denied$') { throw 'Site access denied' }
-    [pscustomobject]@{ Id = 1; Title = 'Site Readers'; Roles = @('Read') }
+    [pscustomobject]@{ Id = 1; Title = 'Site Readers'; Roles = @('Read', 'Edit') }
 }
 function Get-SPOUser
 {
@@ -286,7 +286,10 @@ function Get-SPOUser
 Assert-Fails { Get-PermissionAuditSharePointRows -Paths $Paths -AdminUrl 'https://other-admin.sharepoint.com' } 'admin URL must'
 $SharePointRows = @(Get-PermissionAuditSharePointRows -Paths $Paths -AdminUrl 'https://example-admin.sharepoint.com')
 $SharePointAssignments = @($SharePointRows | Where-Object { $_.RecordType -eq 'Assignment' })
-Assert-True ($SharePointAssignments.Count -eq 1 -and $SharePointAssignments[0].RoleName -eq 'Read' -and $SharePointAssignments[0].AccessPath -match 'SharePoint group Site Readers') 'SharePoint must resolve actual tenant security-group claims through site groups without inferring grants for unrelated claim types.'
+Assert-True ($SharePointAssignments.Count -eq 2 -and
+    ($SharePointAssignments.RoleName -join ',') -eq 'Read,Edit' -and
+    $SharePointAssignments[0].AccessPath -match 'SharePoint group Site Readers' -and
+    $SharePointAssignments[0].AssignmentId -ne $SharePointAssignments[1].AssignmentId) 'SharePoint must emit each permission level separately and resolve actual tenant security-group claims without inferring grants for unrelated claim types.'
 Assert-True (@($SharePointRows | Where-Object { $_.Status -eq 'Not audited' -and $_.Scope -match '/denied$' -and $_.Details -match 'Site access denied' }).Count -eq 1) 'SharePoint site failures must preserve successful sites and explicit failed-site coverage.'
 function Get-AzAccessToken
 {
@@ -661,24 +664,67 @@ finally
 # MARK: Export Verification
 # ==================================================
 
+$GroupWithoutRoles = @{ id = '55555555-5555-5555-5555-555555555555'; displayName = 'PIM-No-Roles' }
+$SummaryRows = @(
+    New-PermissionAuditRow -Group $Group -Service 'PIM group inventory' -RecordType Group -Status Discovered
+    New-PermissionAuditRow -Group $GroupWithoutRoles -Service 'PIM group inventory' -RecordType Group -Status Discovered
+    New-PermissionAuditRow -Group $Group -Service 'Entra directory roles' -RoleName 'Global Reader' -State 'Active directory role'
+    New-PermissionAuditRow -Group $Group -Service 'Entra directory roles' -RoleName 'Global Administrator' -State 'Active directory role'
+    New-PermissionAuditRow -Group $Group -Service 'Entra directory roles' -RoleName 'Teams Administrator' -Scope '/administrativeUnits/example' -State 'Eligible directory role (activation required)'
+    New-PermissionAuditRow -Group $Group -Service 'Microsoft Purview compliance RBAC' -RoleGroup 'Purview Administrators' -RoleName 'Content Explorer Content Viewer'
+    New-PermissionAuditRow -Group $Group -Service 'Microsoft Purview compliance RBAC' -RoleGroup 'Purview Administrators' -RoleName 'Insider Risk Management Admins'
+    New-PermissionAuditRow -Group $Group -Service 'Azure DevOps permissions' -RoleGroup 'Build' -RoleName 'View builds' -State 'Allow recorded'
+    New-PermissionAuditRow -Group $Group -Service 'SharePoint site permissions' -RoleGroup 'Site Members' -RoleName 'Full Control'
+    New-PermissionAuditRow -Group $Group -Service 'SharePoint site permissions' -RoleGroup 'Site Members' -RoleName 'Edit'
+    New-PermissionAuditRow -Group $Group -Service 'Enterprise application role assignments' -RoleGroup 'Example app' -RoleName 'Basic User'
+    New-PermissionAuditRow -Group $Group -Service 'Azure resource RBAC' -RoleName 'Reader' -Scope '/subscriptions/example'
+    New-PermissionAuditRow -Group $Group -Service 'Teams permissions' -RoleName 'PIM-managed team membership/ownership container' -State 'Container relationship (not an RBAC grant)'
+    New-PermissionAuditRow -Service 'Microsoft Purview compliance RBAC' -RecordType Coverage -Status Partial
+)
+$RoleSummary = @(Get-PermissionAuditRoleSummaryRows -Rows $SummaryRows)
+$RoleSummaryProperties = (($RoleSummary[0].PSObject.Properties.Name) -join ',')
+$GroupAssignments = @($RoleSummary | Where-Object { $_.GroupName -eq $Group.displayName })
+$EntraAssignments = @($GroupAssignments | Where-Object { $_.'Dashboard/Portal' -eq 'Microsoft Entra / PIM' })
+$PurviewAssignments = @($GroupAssignments | Where-Object { $_.'Dashboard/Portal' -eq 'Purview' })
+Assert-True ($RoleSummary.Count -eq 12 -and $RoleSummaryProperties -eq 'GroupName,Dashboard/Portal,RoleAssignment' -and
+    $GroupAssignments.Count -eq 11 -and $EntraAssignments.Count -eq 3 -and
+    ($EntraAssignments.RoleAssignment -join ',') -eq 'Global Administrator,Global Reader,Teams Administrator @ /administrativeUnits/example [Eligible]' -and
+    $PurviewAssignments.Count -eq 3 -and
+    ($PurviewAssignments.RoleAssignment -join ',') -eq 'Content Explorer Content Viewer,Insider Risk Management Admins,Purview Administrators' -and
+    @($GroupAssignments | Where-Object { $_.'Dashboard/Portal' -eq 'Azure RBAC' -and $_.RoleAssignment -eq 'Reader @ /subscriptions/example' }).Count -eq 1 -and
+    @($GroupAssignments | Where-Object { $_.'Dashboard/Portal' -eq 'Azure DevOps' -and $_.RoleAssignment -eq 'Build - View builds [Allow]' }).Count -eq 1 -and
+    @($GroupAssignments | Where-Object { $_.'Dashboard/Portal' -eq 'SharePoint' }).Count -eq 2 -and
+    @($RoleSummary | Where-Object { $_.RoleAssignment -match '\||membership/ownership' }).Count -eq 0 -and
+    $RoleSummary[-1].GroupName -eq $GroupWithoutRoles.displayName -and
+    [string]::IsNullOrWhiteSpace($RoleSummary[-1].'Dashboard/Portal') -and
+    [string]::IsNullOrWhiteSpace($RoleSummary[-1].RoleAssignment)) 'Summary must repeat the group name for each separate portal/role, deduplicate repeated Purview role groups, exclude non-grants and retain groups without assignments.'
+
 $ExportDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('PIM-PermissionAudit-Test-' + [guid]::NewGuid())
 [void](New-Item -Path $ExportDirectory -ItemType Directory)
 try
 {
     $ExportPath = Join-Path $ExportDirectory '2026-01-01_1200-PIM-Permission-Audit.csv'
-    $Dangerous = New-PermissionAuditRow -Group $Group -Service 'Example' -RoleName '=dangerous' -Scope '/'
-    $Rows = @($Dangerous) + @($Collected)
+    $EmptyExportPath = Join-Path $ExportDirectory '2026-01-01_1200-PIM-Permission-Audit-Empty.csv'
+    $Dangerous = New-PermissionAuditRow -Group $Group -Service 'Entra directory roles' -RoleName '=dangerous' -Scope '/'
+    $Rows = @($Dangerous) + $SummaryRows
+    $RoleRows = @(Get-PermissionAuditRoleSummaryRows -Rows $Rows)
     $Diagnostics = [pscustomobject]@{
         ReportMode = 'CrossServicePermissions'; CompletedUtc = '2026-01-01_120000'
         Connection = [pscustomobject]@{ TenantId = $TenantId; Account = $Context.Account }
         ServiceConnections = $SavedServiceConnections; ApiRequests = $SavedApiRequests
         Coverage = @($Collected | Where-Object { $_.RecordType -eq 'Coverage' })
     }
-    Write-AssignmentReportFile -Path $ExportPath -Rows $Rows -Diagnostics $Diagnostics
+    Write-AssignmentReportFile -Path $ExportPath -Rows $RoleRows -Diagnostics $Diagnostics
     $Imported = @(Import-Csv -LiteralPath $ExportPath)
     $SavedDiagnostics = Get-Content -LiteralPath (Get-ReportDiagnosticsPath -Path $ExportPath) -Raw | ConvertFrom-Json
-    Assert-True ($Imported.Count -eq $Rows.Count -and $Imported[0].RoleName -eq "'=dangerous" -and (Get-Content -LiteralPath $ExportPath -TotalCount 1) -match '^"RecordType"') 'CSV must export audit assignments and coverage with meaningful headers and formula protection.'
+    Assert-True ($Imported.Count -eq $RoleRows.Count -and
+        (($Imported[0].PSObject.Properties.Name) -join ',') -eq 'GroupName,Dashboard/Portal,RoleAssignment' -and
+        @($Imported | Where-Object { $_.RoleAssignment -eq "'=dangerous" }).Count -eq 1 -and
+        @($Imported | Where-Object { $_.GroupName -eq $Group.displayName }).Count -eq 12 -and
+        (Get-Content -LiteralPath $ExportPath -TotalCount 1) -eq '"GroupName","Dashboard/Portal","RoleAssignment"') 'CSV must contain separate assignment rows with the group and portal repeated and protect formula-like role names.'
     Assert-True ($SavedDiagnostics.Coverage.Count -eq 2 -and $SavedDiagnostics.Connection.TenantId -eq $TenantId) 'CSV diagnostics must retain coverage and tenant snapshot.'
+    Write-AssignmentReportFile -Path $EmptyExportPath -Rows @() -Diagnostics $Diagnostics
+    Assert-True ((Get-Content -LiteralPath $EmptyExportPath -TotalCount 1) -eq '"GroupName","Dashboard/Portal","RoleAssignment"') 'An empty role summary must still export its three-column header.'
     function Get-Module { param([switch]$ListAvailable, $Name) [pscustomobject]@{ Name = 'ImportExcel' } }
     function Import-Module { param($Name, $ErrorAction) }
     $Script:ExcelCalls = @()
@@ -686,12 +732,15 @@ try
     {
         param($Path, $WorksheetName, $TableName, $TableStyle, [switch]$AutoSize, [switch]$FreezeTopRow,
             [switch]$AutoFilter, $NoNumberConversion, $NoHyperLinkConversion)
-        $Input | Out-Null
-        $Script:ExcelCalls += [pscustomobject]@{ Worksheet = $WorksheetName; Style = $TableStyle }
+        $Script:ExcelCalls += [pscustomobject]@{ Worksheet = $WorksheetName; Style = $TableStyle; Rows = @($Input) }
         Set-Content -LiteralPath $Path -Value 'Mock workbook'
     }
-    Write-AssignmentReportFile -Path (Join-Path $ExportDirectory '2026-01-01_1200-PIM-Permission-Audit.xlsx') -Rows $Rows -Diagnostics $Diagnostics
-    Assert-True (@($Script:ExcelCalls | Where-Object { $_.Style -ne 'Light21' }).Count -eq 0 -and $Script:ExcelCalls.Count -eq 4) 'New audit worksheets must use Light21 and include service-connection snapshots without changing legacy report styling.'
+    Write-AssignmentReportFile -Path (Join-Path $ExportDirectory '2026-01-01_1200-PIM-Permission-Audit.xlsx') -Rows $RoleRows -Diagnostics $Diagnostics
+    Assert-True (@($Script:ExcelCalls | Where-Object { $_.Style -ne 'Light21' }).Count -eq 0 -and
+        $Script:ExcelCalls.Count -eq 5 -and
+        $Script:ExcelCalls[0].Rows.Count -eq $RoleRows.Count -and
+        ($Script:ExcelCalls[0].Rows[0].PSObject.Properties.Name -join ',') -eq 'GroupName,Dashboard/Portal,RoleAssignment' -and
+        @($Script:ExcelCalls | Where-Object { $_.Worksheet -eq 'Coverage' }).Count -eq 1) 'Audit export must send the separate assignment rows and three-column schema to Excel and preserve coverage on its own Light21 worksheet.'
 }
 finally
 {

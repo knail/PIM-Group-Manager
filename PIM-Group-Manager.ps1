@@ -221,13 +221,13 @@ PERMISSION AUDIT
 
 - Enter the SharePoint admin URL and, when selected, explicit DevOps organization and Purview governance URLs. Separate multiple endpoints with semicolons. Service RBAC and app roles appear first in two columns, followed by Teams/Fabric Scope collectors (no URL input), then SharePoint/DevOps/Purview URL collectors. Optional collectors start unchecked and have bold Scope/URL labels; the legend explains each on its own line. Entra role-assignability is not required for every service security-group role.
 
-- Assignments retain group IDs, service, roles, role groups, original scopes, states and current supported parent-group paths. Group inventory and Coverage rows are exported alongside assignments. A failed service/scope is Not audited, never no access.
+- The on-screen audit retains group IDs, service, roles, role groups, original scopes, states and current supported parent-group paths. The export has GroupName, Dashboard/Portal and RoleAssignment columns, with each role/access assignment on its own row and the group name repeated. Excel keeps coverage in a separate worksheet and CSV includes it in diagnostics. A failed service/scope is Not audited, never no access.
 
 - Coverage is bounded: this is not a complete per-user effective-access calculation. Azure deny assignments and eligibility schedules, Purview solution-specific grants/expiry, Exchange mailbox permissions, SharePoint direct/item permissions and sharing links, Teams user/channel access, Power Platform Dataverse/app/flow permissions, and Defender legacy workload RBAC are not collected. Review every Coverage row.
 
 - Additional connections are tenant-checked where the service exposes tenant identity. They remain open in this PowerShell process. Graph Disconnect closes Graph only; close the dedicated PowerShell process when finished.
 
-- Export audit defaults to C:\Scripts with yyyy-MM-dd_HHmm-PIM-Cross-Service-Permission-Audit. ImportExcel uses Light21; CSV works without it and includes a diagnostics JSON companion.
+- Export audit defaults to C:\Scripts with yyyy-MM-dd_HHmm-PIM-Cross-Service-Permission-Audit. The assignments output lists GroupName, Dashboard/Portal and RoleAssignment, one assignment per row. ImportExcel uses Light21 and a separate Coverage worksheet; CSV works without it and includes a diagnostics JSON companion.
 
 CONNECTION
 
@@ -2004,7 +2004,7 @@ function Invoke-AssignmentReport
 
 function ConvertTo-SafeExportRows
 {
-    param([Parameter(Mandatory = $true)][object[]]$Rows)
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Rows)
     foreach ($Row in $Rows)
     {
         $Safe = [ordered]@{}
@@ -2024,11 +2024,132 @@ function Get-ReportDiagnosticsPath
     return Join-Path ([System.IO.Path]::GetDirectoryName($Path)) ([System.IO.Path]::GetFileNameWithoutExtension($Path) + '-diagnostics.json')
 }
 
+function Get-PermissionAuditRoleSummaryRows
+{
+    param([AllowEmptyCollection()][object[]]$Rows)
+
+    $Groups = @{}
+    foreach ($Row in $Rows)
+    {
+        if ($Row.RecordType -notin @('Group', 'Assignment') -or
+            ($Row.RecordType -eq 'Group' -and $Row.Service -ne 'PIM group inventory') -or
+            ($Row.RecordType -eq 'Assignment' -and [string]$Row.AssignmentState -match '(?i)not an RBAC grant') -or
+            [string]::IsNullOrWhiteSpace([string]$Row.GroupName))
+        {
+            continue
+        }
+        $GroupId = [string]$Row.GroupId
+        $Key = if ($GroupId) { $GroupId } else { "Name:$($Row.GroupName)" }
+        if (-not $Groups.ContainsKey($Key))
+        {
+            $Groups[$Key] = [pscustomobject][ordered]@{
+                GroupId = $GroupId
+                GroupName = [string]$Row.GroupName
+                Assignments = [System.Collections.Generic.List[object]]::new()
+            }
+        }
+    }
+
+    foreach ($Row in $Rows | Where-Object { $_.RecordType -eq 'Assignment' -and [string]$_.AssignmentState -notmatch '(?i)not an RBAC grant' })
+    {
+        if ([string]::IsNullOrWhiteSpace([string]$Row.GroupName)) { continue }
+        $GroupId = [string]$Row.GroupId
+        $Key = if ($GroupId) { $GroupId } else { "Name:$($Row.GroupName)" }
+        if (-not $Groups.ContainsKey($Key)) { continue }
+        $Summary = $Groups[$Key]
+        $RoleName = [string]$Row.RoleName
+        $RoleGroup = [string]$Row.RoleGroup
+        $State = [string]$Row.AssignmentState
+        $StateLabel = switch -Regex ($State)
+        {
+            '(?i)future' { 'Future eligible'; break }
+            '(?i)expired' { 'Expired eligible'; break }
+            '(?i)eligible' { 'Eligible'; break }
+            '(?i)allow and deny' { 'Allow and deny'; break }
+            '(?i)allow' { 'Allow'; break }
+            '(?i)deny' { 'Deny'; break }
+            '(?i)disabled' { 'Disabled'; break }
+            default { '' }
+        }
+        $ServiceLabel = switch ([string]$Row.Service)
+        {
+            'Entra directory roles' { 'Microsoft Entra / PIM' }
+            'Microsoft Purview compliance RBAC' { 'Purview' }
+            'Purview Data Map / catalog roles' { 'Purview Data Map' }
+            'Microsoft Intune RBAC' { 'Intune' }
+            'Windows 365 / Cloud PC RBAC' { 'Windows 365 / Cloud PC' }
+            'Exchange Online RBAC' { 'Exchange Online' }
+            'Microsoft Defender RBAC' { 'Defender' }
+            'Azure resource RBAC' { 'Azure RBAC' }
+            'Power Platform permissions' { 'Power Platform' }
+            'Enterprise application role assignments' { 'Enterprise application' }
+            'Fabric / Power BI workspace roles' { 'Fabric / Power BI' }
+            'Azure DevOps permissions' { 'Azure DevOps' }
+            'SharePoint site permissions' { 'SharePoint' }
+            default { [string]$Row.Service }
+        }
+        $AccessNames = [System.Collections.Generic.List[string]]::new()
+        if ($Row.Service -eq 'Microsoft Purview compliance RBAC')
+        {
+            if ($RoleGroup) { $AccessNames.Add($RoleGroup) }
+            if ($RoleName) { $AccessNames.Add($RoleName) }
+        }
+        elseif ($RoleName -and $RoleGroup)
+        {
+            $AccessNames.Add("$RoleGroup - $RoleName")
+        }
+        elseif ($RoleName)
+        {
+            $AccessName = [string]$RoleName
+            $AccessNames.Add($AccessName)
+        }
+        elseif ($RoleGroup)
+        {
+            $AccessNames.Add($RoleGroup)
+        }
+        else
+        {
+            $AccessNames.Add('Access observed (permission name unavailable)')
+        }
+        foreach ($AccessName in $AccessNames)
+        {
+            $Permission = $AccessName
+            if ($Row.Service -in @('Entra directory roles', 'Azure resource RBAC') -and
+                -not [string]::IsNullOrWhiteSpace([string]$Row.Scope) -and [string]$Row.Scope -ne '/')
+            {
+                $Permission += " @ $($Row.Scope)"
+            }
+            if ($StateLabel) { $Permission += " [$StateLabel]" }
+            $Summary.Assignments.Add([pscustomobject][ordered]@{
+                GroupName = $Summary.GroupName
+                'Dashboard/Portal' = $ServiceLabel
+                RoleAssignment = $Permission
+            })
+        }
+    }
+
+    foreach ($Summary in @($Groups.Values | Sort-Object GroupName, GroupId))
+    {
+        if ($Summary.Assignments.Count -gt 0)
+        {
+            $Summary.Assignments | Sort-Object 'Dashboard/Portal', RoleAssignment -Unique
+        }
+        else
+        {
+            [pscustomobject][ordered]@{
+                GroupName = $Summary.GroupName
+                'Dashboard/Portal' = ''
+                RoleAssignment = ''
+            }
+        }
+    }
+}
+
 function Write-AssignmentReportFile
 {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [Parameter(Mandatory = $true)][object[]]$Rows,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Rows,
         [AllowNull()][object]$Diagnostics
     )
 
@@ -2051,7 +2172,11 @@ function Write-AssignmentReportFile
     {
         if ($Extension -eq '.csv')
         {
-            if ($IsPermissionAudit) { $SafeRows | Export-Csv -LiteralPath $TempPath -Encoding UTF8 -NoTypeInformation }
+            if ($IsPermissionAudit -and $SafeRows.Count -eq 0)
+            {
+                Set-Content -LiteralPath $TempPath -Value '"GroupName","Dashboard/Portal","RoleAssignment"' -Encoding UTF8
+            }
+            elseif ($IsPermissionAudit) { $SafeRows | Export-Csv -LiteralPath $TempPath -Encoding UTF8 -NoTypeInformation }
             else { $SafeRows | Export-Csv -LiteralPath $TempPath -Encoding UTF8 }
             if ($null -ne $Diagnostics)
             {
@@ -2061,7 +2186,18 @@ function Write-AssignmentReportFile
         }
         else
         {
-            $SafeRows | Export-Excel -Path $TempPath -WorksheetName 'Assignments' -TableName 'PIMAssignments' -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
+            if ($IsPermissionAudit -and $SafeRows.Count -eq 0)
+            {
+                $EmptyRoleTable = [System.Data.DataTable]::new()
+                [void]$EmptyRoleTable.Columns.Add('GroupName', [string])
+                [void]$EmptyRoleTable.Columns.Add('Dashboard/Portal', [string])
+                [void]$EmptyRoleTable.Columns.Add('RoleAssignment', [string])
+                $EmptyRoleTable | Export-Excel -Path $TempPath -WorksheetName 'Assignments' -TableName 'PIMAssignments' -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
+            }
+            else
+            {
+                $SafeRows | Export-Excel -Path $TempPath -WorksheetName 'Assignments' -TableName 'PIMAssignments' -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
+            }
             if ($null -ne $Diagnostics)
             {
                 $ConnectionRow = $Diagnostics.Connection | Select-Object -Property *,
@@ -2078,6 +2214,12 @@ function Write-AssignmentReportFile
                 {
                     ConvertTo-SafeExportRows -Rows @($Diagnostics.ServiceConnections) |
                         Export-Excel -Path $TempPath -WorksheetName 'Service connections' -TableName 'ServiceConnections' -TableStyle $TableStyle -AutoSize -FreezeTopRow -NoNumberConversion '*' -NoHyperLinkConversion '*'
+                }
+                if ($IsPermissionAudit -and @($Diagnostics.Coverage).Count -gt 0)
+                {
+                    $CoverageRows = @($Diagnostics.Coverage | Select-Object Service, Status, Scope, Details)
+                    ConvertTo-SafeExportRows -Rows $CoverageRows |
+                        Export-Excel -Path $TempPath -WorksheetName 'Coverage' -TableName 'AuditCoverage' -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
                 }
             }
         }
@@ -3097,11 +3239,14 @@ function Get-PermissionAuditSharePointRows
                     if (@($SiteGroup.Roles).Count -eq 0) { throw "SharePoint group '$($SiteGroup.Title)' returned no permission levels." }
                     foreach ($Match in $Paths[$Id])
                     {
-                        $SiteRows.Add((New-PermissionAuditRow -Group $Match.Group -Service $Service -RoleName ($SiteGroup.Roles -join '; ') `
-                            -RoleGroup $SiteGroup.Title -Scope $Site.Url -PrincipalId $Id `
-                            -Path "$($Match.Path) -> SharePoint group $($SiteGroup.Title)" `
-                            -AssignmentId "$($Site.Url):$($SiteGroup.Id):$Id" `
-                            -Details 'Site-group permission levels only. Direct web grants, subsites, lists/items, sharing links, Microsoft 365 group claims, and site administrators are not included.'))
+                        foreach ($Role in $SiteGroup.Roles)
+                        {
+                            $SiteRows.Add((New-PermissionAuditRow -Group $Match.Group -Service $Service -RoleName ([string]$Role) `
+                                -RoleGroup $SiteGroup.Title -Scope $Site.Url -PrincipalId $Id `
+                                -Path "$($Match.Path) -> SharePoint group $($SiteGroup.Title)" `
+                                -AssignmentId "$($Site.Url):$($SiteGroup.Id):${Id}:$Role" `
+                                -Details 'Site-group permission levels only. Direct web grants, subsites, lists/items, sharing links, Microsoft 365 group claims, and site administrators are not included.'))
+                        }
                     }
                 }
             }
@@ -3371,7 +3516,7 @@ function Export-CrossServicePermissionAudit
     try
     {
         $ExcelAvailable = [bool](Get-Module -ListAvailable -Name ImportExcel)
-        $Dialog.Title = 'Export permission audit (assignments, inventory and coverage)'
+        $Dialog.Title = 'Export cross-service RBAC assignments and coverage'
         $Dialog.InitialDirectory = 'C:\Scripts'
         $Dialog.Filter = if ($ExcelAvailable) { 'Excel workbook (*.xlsx)|*.xlsx|CSV files (*.csv)|*.csv' } else { 'CSV files (*.csv)|*.csv|Excel workbook (*.xlsx)|*.xlsx' }
         $Dialog.DefaultExt = if ($ExcelAvailable) { 'xlsx' } else { 'csv' }
@@ -3384,8 +3529,9 @@ function Export-CrossServicePermissionAudit
             [System.Windows.Forms.MessageBox]::Show($Script:MainForm, "Replace existing diagnostics '$DiagnosticsPath'?",
                 'Confirm overwrite', [System.Windows.Forms.MessageBoxButtons]::YesNo,
                 [System.Windows.Forms.MessageBoxIcon]::Warning) -ne [System.Windows.Forms.DialogResult]::Yes) { return }
-        Write-AssignmentReportFile -Path $Dialog.FileName -Rows $Script:PermissionAuditRows -Diagnostics $Script:PermissionAuditDiagnostics
-        Write-UiLog "Permission audit exported to '$($Dialog.FileName)' including coverage and group inventory."
+        $RoleSummaryRows = @(Get-PermissionAuditRoleSummaryRows -Rows @($Script:PermissionAuditRows))
+        Write-AssignmentReportFile -Path $Dialog.FileName -Rows $RoleSummaryRows -Diagnostics $Script:PermissionAuditDiagnostics
+        Write-UiLog "Cross-service RBAC summary exported to '$($Dialog.FileName)' ($($RoleSummaryRows.Count) rows; one role/access assignment per row, plus groups without matching assignments)."
     }
     finally { $Dialog.Dispose() }
 }
