@@ -33,13 +33,27 @@ $WindowEvents = @($Ast.FindAll({
 Assert-True ($EventsStart -gt $FunctionsEnd -and $EventsEnd -gt $EventsStart -and
     @($WindowEvents | Where-Object { $_.Extent.StartOffset -lt $EventsStart -or $_.Extent.EndOffset -gt $EventsEnd }).Count -eq 0) 'Main-window click and lifecycle handlers must be grouped separately from GUI construction and startup.'
 $Sections = [System.Collections.Generic.Stack[string]]::new()
-foreach ($Line in [System.IO.File]::ReadAllLines($ScriptPath))
+$SourceLines = [System.IO.File]::ReadAllLines($ScriptPath)
+for ($LineIndex = 0; $LineIndex -lt $SourceLines.Count; $LineIndex++)
 {
-    if ($Line -match '^# MARK: (.+)$') { $Sections.Push($Matches[1]) }
+    $Line = $SourceLines[$LineIndex]
+    if ($Line -match '^# MARK: (.+)$')
+    {
+        $Sections.Push($Matches[1])
+        $Depth = $Sections.Count
+    }
     elseif ($Line -match '^# \^{5} (.+) \^{5}$')
     {
+        $Depth = $Sections.Count
         Assert-True ($Sections.Count -gt 0 -and $Sections.Pop() -eq $Matches[1]) "Section footer does not match its header: $Line"
     }
+    else { continue }
+    $DividerWidth = 90 - 10 * $Depth
+    Assert-True ($DividerWidth -gt 0) "Section nesting is too deep for the divider convention: $Line"
+    $ExpectedDivider = '# ' + ('=' * $DividerWidth)
+    Assert-True ($LineIndex -gt 0 -and $LineIndex + 1 -lt $SourceLines.Count -and
+        $SourceLines[$LineIndex - 1] -ceq $ExpectedDivider -and
+        $SourceLines[$LineIndex + 1] -ceq $ExpectedDivider) "Section dividers must contain $DividerWidth equals signs at depth ${Depth}: $Line"
 }
 Assert-True ($Sections.Count -eq 0) 'Every MARK section must retain a matching footer.'
 function New-TestLaunch([string]$Body)

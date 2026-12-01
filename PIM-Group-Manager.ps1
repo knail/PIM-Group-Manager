@@ -1,7 +1,7 @@
 ################################################################################
-# ==================================================
+# ================================================================================
 # MARK: Script Information
-# ==================================================
+# ================================================================================
  
 <#
 .SYNOPSIS
@@ -95,7 +95,7 @@
 .NOTES
     Script Name : PIM-Group-Manager.ps1
     Author      : Keith Nail (KNail)
-    Version     : 1.6
+    Version     : 1.7
     Modified    : 2026-12-01
     Purpose     : Create Entra groups and configure PIM Member settings.
     Repository  : https://github.com/knail/PIM-Group-Manager
@@ -104,6 +104,19 @@
     Startup/configuration, function definitions, GUI construction, GUI event
     handlers, GUI startup, and cleanup are grouped separately. Hash-line
     dividers distinguish major blocks; existing MARK headers/footers remain.
+    Each subsection has a matching named footer. Extra blank lines separate
+    completed sections and functions; no execution order is changed.
+    Equals-sign dividers show nesting depth: 80 for major blocks, then 70,
+    60 and 50 for progressively nested sections. Headers and footers use
+    the same divider width for their section; widths exclude the "# " prefix.
+    Within Functions, review validation/logging, Graph connections, group/PIM
+    operations, assignment reports, cross-service audits, member actions,
+    single/bulk workflows, then GUI helpers. Audit collectors are marked by
+    service; module setup, progress/runspace work, collection and export have
+    separate subsections. Main-window action handlers follow GUI construction.
+    Drawing/layout callbacks remain beside their controls, and dialog-local
+    controls/actions remain inside their owning Show-* functions.
+    See README: Script organization and Review and maintenance instructions.
  
     A role-assignable group must be a security group with assigned membership.
     Creating it does not assign an Entra role; assign roles separately.
@@ -134,14 +147,20 @@
     service-side auditing.
  
     VERSION
+    1.7 - Added selected-service module setup checks and clearer source section hierarchy.
     1.6 - Added richer audit exports, live results, and responsive three-column selections.
     1.5 - Expanded service audits and added compact two-column selections.
     1.4 - Added a bounded cross-service permission audit for PIM-managed groups.
     1.3 - Refreshed GUI layout and bulk import feedback.
  
     CHANGELOG
+    1.7 - Added selected-service module checks in the audit runspace, including
+          ExchangeOnlineManagement minimum-version validation and explicit approval
+          before installing missing modules from PSGallery for CurrentUser or loading
+          installed modules. Setup cancellation/failure stops collection with feedback.
+          Added nesting-based section dividers, clearer subsections, structure checks,
+          and updated review/maintenance instructions.
     1.6 - Added Azure IAM, Purview role, and Intune inventory exports; refreshed audit results.
-          Added selected-service module checks and consent-based installation/loading.
     1.5 - Added Intune, Cloud PC, Fabric, DevOps, and Purview collection audits.
     1.4 - Added read-only service collectors, group paths, and explicit coverage.
     1.3 - Updated the GUI styling and resizing, and cleared stale bulk previews.
@@ -154,21 +173,26 @@
     https://github.com/knail/PIM-Group-Manager
 #>
 
-# ==================================================
+# ================================================================================
 # ^^^^^ Script Information ^^^^^
-# ==================================================
+# ================================================================================
 ################################################################################
 
+
 ################################################################################
-# ==================================================
+# ================================================================================
 # MARK: Startup and Configuration
-# ==================================================
+# ================================================================================
 
-# ==================================================
+# ======================================================================
 # MARK: Prerequisites and Script Configuration
-# ==================================================
+# ======================================================================
  
 & {
+# ============================================================
+# MARK: Single-Instance Guard
+# ============================================================
+
 # Keep the guard local to this invocation so F8 cannot overwrite a running instance.
 $InstanceCreated = $false
 $InstanceName = 'Local\PIM-Group-Manager-' + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -198,9 +222,18 @@ if (-not $InstanceCreated)
     return
 }
 
+# ============================================================
+# ^^^^^ Single-Instance Guard ^^^^^
+# ============================================================
+
+
 # The named handle's lifetime is the lock; mutex ownership would allow same-thread reentry.
 try
 {
+# ============================================================
+# MARK: PowerShell Host and Windows Forms Initialization
+# ============================================================
+
 $ErrorActionPreference = 'Stop'
 $Script:MainForm = $null
 $Script:HelpWindow = $null
@@ -213,7 +246,16 @@ if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA')
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
- 
+
+# ============================================================
+# ^^^^^ PowerShell Host and Windows Forms Initialization ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: In-App Help Content
+# ============================================================
+
 $Script:HelpContent = @'
 PREREQUISITES
 
@@ -368,6 +410,15 @@ IMPORTANT
 - PIM policy changes use Microsoft Graph role-management policy APIs and are read back after updating. Verify the resulting settings in the Entra PIM portal.
 '@
 
+# ============================================================
+# ^^^^^ In-App Help Content ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Initial Application State and Defaults
+# ============================================================
+
 $Script:GraphScopes = @(
     'User.Read'
     'User.Read.All'
@@ -483,25 +534,36 @@ $Script:GroupTypeOptions = @(
     'Microsoft365Assigned'
     'Microsoft365Dynamic'
 )
- 
-# ==================================================
+
+# ============================================================
+# ^^^^^ Initial Application State and Defaults ^^^^^
+# ============================================================
+
+
+# ======================================================================
 # ^^^^^ Prerequisites and Script Configuration ^^^^^
-# ==================================================
+# ======================================================================
 
-# ==================================================
+
+# ================================================================================
 # ^^^^^ Startup and Configuration ^^^^^
-# ==================================================
+# ================================================================================
 ################################################################################
 
+
 ################################################################################
-# ==================================================
+# ================================================================================
 # MARK: Functions
-# ==================================================
+# ================================================================================
 
-# ==================================================
+# ======================================================================
 # MARK: Validation and Group Configuration Helpers
-# ==================================================
- 
+# ======================================================================
+
+# ============================================================
+# MARK: UI Messages and Audit Logging
+# ============================================================
+
 function Show-Message
 {
     param
@@ -522,7 +584,8 @@ function Show-Message
         $Icon
     )
 }
- 
+
+
 function Add-UiLogEntry
 {
     param([datetime]$Timestamp, [string]$Context, [string]$Message)
@@ -534,6 +597,7 @@ function Add-UiLogEntry
     }
     $Script:LogBox.Refresh()
 }
+
 
 function Write-UiLog
 {
@@ -603,6 +667,15 @@ function Write-UiLog
     }
 }
  
+# ============================================================
+# ^^^^^ UI Messages and Audit Logging ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Input Conversion and Group Configuration
+# ============================================================
+
 function Get-RowValue
 {
     param
@@ -622,7 +695,8 @@ function Get-RowValue
  
     return $Property.Value
 }
- 
+
+
 function ConvertTo-BooleanSetting
 {
     param
@@ -649,7 +723,8 @@ function ConvertTo-BooleanSetting
  
     return $ParsedValue
 }
- 
+
+
 function ConvertTo-IntegerSetting
 {
     param
@@ -695,7 +770,8 @@ function ConvertTo-IntegerSetting
  
     return $ParsedValue
 }
- 
+
+
 function Get-DescriptionForGroupType
 {
     param
@@ -725,7 +801,8 @@ function Get-DescriptionForGroupType
  
     return "$PimPrefix | $($Description.Trim())"
 }
- 
+
+
 function Get-SafeMailNickname
 {
     param([Parameter(Mandatory = $true)][System.String]$DisplayName)
@@ -744,7 +821,8 @@ function Get-SafeMailNickname
  
     return $Nickname
 }
- 
+
+
 function ConvertTo-EligibleMemberUPNs
 {
     param([AllowEmptyString()][string]$Text)
@@ -763,6 +841,7 @@ function ConvertTo-EligibleMemberUPNs
     }
     return $EligibleMemberUPNs.ToArray()
 }
+
 
 function ConvertTo-GroupConfiguration
 {
@@ -864,13 +943,19 @@ function ConvertTo-GroupConfiguration
     }
 }
  
-# ==================================================
+# ============================================================
+# ^^^^^ Input Conversion and Group Configuration ^^^^^
+# ============================================================
+
+
+# ======================================================================
 # ^^^^^ Validation and Group Configuration Helpers ^^^^^
-# ==================================================
- 
-# ==================================================
+# ======================================================================
+
+
+# ======================================================================
 # MARK: Microsoft Graph Connection
-# ==================================================
+# ======================================================================
  
 function Get-GraphContext
 {
@@ -881,6 +966,7 @@ function Get-GraphContext
  
     return Get-MgContext
 }
+
 
 function Get-GraphConnectionDetails
 {
@@ -901,6 +987,7 @@ function Get-GraphConnectionDetails
         PowerShellVersion = $PSVersionTable.PSVersion.ToString()
     }
 }
+
 
 function Show-GraphConnectionDetails
 {
@@ -927,11 +1014,13 @@ function Show-GraphConnectionDetails
     finally { $Dialog.Dispose() }
 }
 
+
 function Get-GraphRequestLogUri
 {
     param([Parameter(Mandatory = $true)][string]$Uri)
     return $Uri -replace '(?i)([?&](?:%24|\$)?(?:skiptoken|deltatoken|continuationtoken|access_token|token|client_secret|assertion|code)=)[^&]*', '$1[REDACTED]'
 }
+
 
 function Invoke-LoggedGraphRequest
 {
@@ -986,7 +1075,8 @@ function Invoke-LoggedGraphRequest
         Write-UiLog -Message "Graph API result: $Method $($Entry.Uri); outcome: $($Entry.Outcome); HTTP status: $($Entry.HttpStatusCode)" -Required:($Method -ne 'GET')
     }
 }
- 
+
+
 function Connect-ToGraph
 {
     if (-not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication))
@@ -998,7 +1088,8 @@ function Connect-ToGraph
     Connect-MgGraph -Scopes ($Script:GraphScopes + $Script:ReportScope) -ContextScope Process -ErrorAction Stop
     Test-GraphConnection
 }
- 
+
+
 function Test-GraphConnection
 {
     $Context = Get-GraphContext
@@ -1027,7 +1118,8 @@ function Test-GraphConnection
     Write-UiLog "Graph connection check succeeded for $($Me.userPrincipalName)."
     return $true
 }
- 
+
+
 function Assert-GraphReady
 {
     $Context = Get-GraphContext
@@ -1045,13 +1137,14 @@ function Assert-GraphReady
     }
 }
  
-# ==================================================
+# ======================================================================
 # ^^^^^ Microsoft Graph Connection ^^^^^
-# ==================================================
- 
-# ==================================================
+# ======================================================================
+
+
+# ======================================================================
 # MARK: Entra Group Creation
-# ==================================================
+# ======================================================================
  
 function New-EntraGroup
 {
@@ -1107,13 +1200,14 @@ function New-EntraGroup
     return $Response
 }
  
-# ==================================================
+# ======================================================================
 # ^^^^^ Entra Group Creation ^^^^^
-# ==================================================
- 
-# ==================================================
+# ======================================================================
+
+
+# ======================================================================
 # MARK: PIM Member Policy and Existing Group Recovery
-# ==================================================
+# ======================================================================
  
 function Invoke-PimGraphRequest
 {
@@ -1173,7 +1267,8 @@ function Invoke-PimGraphRequest
     }
     return $Response
 }
- 
+
+
 function Get-PimMemberPolicyAssignment
 {
     param([Parameter(Mandatory = $true)][System.String]$GroupId)
@@ -1195,7 +1290,8 @@ function Get-PimMemberPolicyAssignment
  
     return $Assignments[0]
 }
- 
+
+
 function Get-PimPolicyRule
 {
     param
@@ -1210,7 +1306,8 @@ function Get-PimPolicyRule
     $Uri = "https://graph.microsoft.com/v1.0/policies/roleManagementPolicies/$PolicyId/rules/$RuleId"
     return Invoke-PimGraphRequest -Method GET -Uri $Uri
 }
- 
+
+
 function Set-PimPolicyRule
 {
     param
@@ -1234,7 +1331,8 @@ function Set-PimPolicyRule
     Invoke-PimGraphRequest -Method PATCH -Uri $Uri -Body $Body | Out-Null
     Write-UiLog -Message "PIM rule '$RuleId' updated for group $GroupId, policy $PolicyId." -Required
 }
- 
+
+
 function Update-PimEnablementRule
 {
     param
@@ -1278,7 +1376,8 @@ function Update-PimEnablementRule
     }
     Set-PimPolicyRule -GroupId $GroupId -PolicyId $Assignment.policyId -RuleId $RuleId -Body $Body
 }
- 
+
+
 function Update-PimExpirationRule
 {
     param
@@ -1320,7 +1419,8 @@ function Update-PimExpirationRule
  
     Set-PimPolicyRule -GroupId $GroupId -PolicyId $Assignment.policyId -RuleId $RuleId -Body $Body
 }
- 
+
+
 function Invoke-PimRuleUpdate
 {
     param
@@ -1365,7 +1465,8 @@ function Invoke-PimRuleUpdate
         }
     }
 }
- 
+
+
 function Assert-PimMemberSettings
 {
     param
@@ -1440,7 +1541,8 @@ function Assert-PimMemberSettings
         Start-Sleep -Seconds $DelaySeconds
     }
 }
- 
+
+
 function Set-PimMemberSettings
 {
     param
@@ -1483,7 +1585,8 @@ function Set-PimMemberSettings
     }
     Assert-PimMemberSettings -GroupId $GroupId -Configuration $Configuration
 }
- 
+
+
 function Get-ExistingPimGroup
 {
     param([Parameter(Mandatory = $true)][System.String]$GroupNameOrId, [switch]$AllowNonRoleAssignable)
@@ -1533,13 +1636,14 @@ function Get-ExistingPimGroup
     return $Group
 }
  
-# ==================================================
+# ======================================================================
 # ^^^^^ PIM Member Policy and Existing Group Recovery ^^^^^
-# ==================================================
- 
-# ==================================================
+# ======================================================================
+
+
+# ======================================================================
 # MARK: PIM Eligible Member Assignments
-# ==================================================
+# ======================================================================
  
 function Get-EntraUserByUpn
 {
@@ -1558,7 +1662,8 @@ function Get-EntraUserByUpn
  
     return $Users[0]
 }
- 
+
+
 function Add-PimEligibleMember
 {
     param
@@ -1628,6 +1733,7 @@ function Add-PimEligibleMember
     Write-UiLog -Message "Eligible member assignment request accepted for '$UserPrincipalName' [$($User.id)] in group $GroupId." -Required
 }
 
+
 function New-EligibleAssignmentSchedule
 {
     param(
@@ -1665,13 +1771,18 @@ function New-EligibleAssignmentSchedule
     return $ScheduleInfo
 }
  
-# ==================================================
+# ======================================================================
 # ^^^^^ PIM Eligible Member Assignments ^^^^^
-# ==================================================
- 
-# ==================================================
+# ======================================================================
+
+
+# ======================================================================
 # MARK: Read-only Assignment Reports
-# ==================================================
+# ======================================================================
+
+# ============================================================
+# MARK: Assignment Inventory and Row Collection
+# ============================================================
 
 function Get-GraphCollection
 {
@@ -1697,6 +1808,7 @@ function Get-GraphCollection
     }
 }
 
+
 function Get-ReportGroups
 {
     $Uri = 'https://graph.microsoft.com/v1.0/groups?$filter=isAssignableToRole%20eq%20true&$select=id,displayName,isAssignableToRole'
@@ -1712,6 +1824,7 @@ function Get-ReportGroups
     }
 }
 
+
 function Get-GroupReportInstances
 {
     param(
@@ -1724,6 +1837,7 @@ function Get-GroupReportInstances
     $Uri = "https://graph.microsoft.com/v1.0/identityGovernance/privilegedAccess/group/${Kind}?`$filter=$Filter&`$expand=principal"
     Get-GraphCollection -Uri $Uri
 }
+
 
 function Test-CurrentReportInstance
 {
@@ -1742,6 +1856,7 @@ function Test-CurrentReportInstance
     return $true
 }
 
+
 function New-AssignmentReportRow
 {
     param($Group, [string]$Type, [string]$Access, [string]$PrincipalId, $Principal, $Start, $End)
@@ -1759,6 +1874,7 @@ function New-AssignmentReportRow
     }
 }
 
+
 function Get-EligibleReportRows
 {
     param($Group, [datetimeoffset]$Now)
@@ -1771,6 +1887,7 @@ function Get-EligibleReportRows
         }
     }
 }
+
 
 function Get-PermanentReportRows
 {
@@ -1810,6 +1927,7 @@ function Get-PermanentReportRows
     }
 }
 
+
 function Get-EntraRoleReportRows
 {
     param([Parameter(Mandatory = $true)]$Group)
@@ -1844,6 +1962,7 @@ function Get-EntraRoleReportRows
         }
     }
 }
+
 
 function Get-EntraRoleEligibilityReportRows
 {
@@ -1887,6 +2006,7 @@ function Get-EntraRoleEligibilityReportRows
     }
 }
 
+
 function Test-EntraRoleReportScope
 {
     param($Context)
@@ -1896,12 +2016,22 @@ function Test-EntraRoleReportScope
         @($Context.Scopes | Where-Object { $_ -in $EligibleRoleScopes }).Count -gt 0
 }
 
+
 function Test-ReportAssignmentScope
 {
     param($Context)
     return ($Context.Scopes -contains $Script:ReportScope -or
         $Context.Scopes -contains 'PrivilegedAssignmentSchedule.ReadWrite.AzureADGroup')
 }
+
+# ============================================================
+# ^^^^^ Assignment Inventory and Row Collection ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Assignment Report Execution
+# ============================================================
 
 function Invoke-AssignmentReport
 {
@@ -2048,6 +2178,15 @@ function Invoke-AssignmentReport
     }
 }
 
+# ============================================================
+# ^^^^^ Assignment Report Execution ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Shared Report Summaries, Serialization, and Export
+# ============================================================
+
 function ConvertTo-SafeExportRows
 {
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Rows)
@@ -2064,11 +2203,13 @@ function ConvertTo-SafeExportRows
     }
 }
 
+
 function Get-ReportDiagnosticsPath
 {
     param([Parameter(Mandatory = $true)][string]$Path)
     return Join-Path ([System.IO.Path]::GetDirectoryName($Path)) ([System.IO.Path]::GetFileNameWithoutExtension($Path) + '-diagnostics.json')
 }
+
 
 function Get-PermissionAuditRoleSummaryRows
 {
@@ -2246,6 +2387,7 @@ function Get-PermissionAuditRoleSummaryRows
         }
     }
 }
+
 
 function Write-AssignmentReportFile
 {
@@ -2431,6 +2573,7 @@ function Write-AssignmentReportFile
     }
 }
 
+
 function Export-AssignmentReport
 {
     if (@($Script:ReportRows).Count -eq 0) { throw 'Run a report with findings before exporting.' }
@@ -2466,18 +2609,23 @@ function Export-AssignmentReport
     finally { $Dialog.Dispose() }
 }
 
-# ==================================================
+# ============================================================
+# ^^^^^ Shared Report Summaries, Serialization, and Export ^^^^^
+# ============================================================
+
+
+# ======================================================================
 # ^^^^^ Read-only Assignment Reports ^^^^^
-# ==================================================
+# ======================================================================
 
 ################################################################################
-# ==================================================
+# ======================================================================
 # MARK: Cross-service Permission Audit
-# ==================================================
+# ======================================================================
 
-# ==================================================
+# ============================================================
 # MARK: Permission Audit Shared Helpers
-# ==================================================
+# ============================================================
 
 function New-PermissionAuditRow
 {
@@ -2508,6 +2656,7 @@ function New-PermissionAuditRow
     }
 }
 
+
 function Invoke-PermissionAuditRead
 {
     param([string]$Service, [string]$Operation, [scriptblock]$Action)
@@ -2537,6 +2686,7 @@ function Invoke-PermissionAuditRead
     }
 }
 
+
 function Add-PermissionAuditConnection
 {
     param([string]$Service, [string]$Account, [string]$TenantId, [string]$Environment,
@@ -2551,6 +2701,7 @@ function Add-PermissionAuditConnection
         Verification = $Verification
     })
 }
+
 
 function Request-PermissionAuditGraphScopes
 {
@@ -2579,13 +2730,14 @@ function Request-PermissionAuditGraphScopes
     }
 }
 
-# ==================================================
+# ============================================================
 # ^^^^^ Permission Audit Shared Helpers ^^^^^
-# ==================================================
+# ============================================================
 
-# ==================================================
+
+# ============================================================
 # MARK: Permission Audit Group Discovery and Access Paths
-# ==================================================
+# ============================================================
 
 function Get-PermissionAuditGroups
 {
@@ -2604,6 +2756,7 @@ function Get-PermissionAuditGroups
         $Group
     }
 }
+
 
 function Get-PermissionAuditPaths
 {
@@ -2649,12 +2802,17 @@ function Get-PermissionAuditPaths
     return ,$Index
 }
 
-# ==================================================
+# ============================================================
 # ^^^^^ Permission Audit Group Discovery and Access Paths ^^^^^
-# ==================================================
+# ============================================================
+
+
+# ============================================================
+# MARK: Permission Audit Service Collectors and Connections
+# ============================================================
 
 # ==================================================
-# MARK: Permission Audit Service Collectors and Connections
+# MARK: Entra Directory and Application Collectors
 # ==================================================
 
 function Get-PermissionAuditEntraRows
@@ -2679,6 +2837,7 @@ function Get-PermissionAuditEntraRows
         }
     }
 }
+
 
 function Get-PermissionAuditAppRows
 {
@@ -2712,6 +2871,15 @@ function Get-PermissionAuditAppRows
     }
 }
 
+# ==================================================
+# ^^^^^ Entra Directory and Application Collectors ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Azure Connection and ARM Paging
+# ==================================================
+
 function Connect-PermissionAuditAzure
 {
     param($Context)
@@ -2734,6 +2902,7 @@ function Connect-PermissionAuditAzure
         -Environment $Profile.Environment.Name -Endpoint 'https://management.azure.com' -Verification 'Tenant ID matched to Graph'
     return $Profile
 }
+
 
 function Get-PermissionAuditHttpCollection
 {
@@ -2779,6 +2948,15 @@ function Get-PermissionAuditHttpCollection
         if (-not $Uri) { $Uri = [string]$Response.'@odata.nextLink' }
     }
 }
+
+# ==================================================
+# ^^^^^ Azure Connection and ARM Paging ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Azure Scope Discovery and RBAC Inventory
+# ==================================================
 
 function Add-PermissionAuditAzureScope
 {
@@ -2864,6 +3042,7 @@ function Add-PermissionAuditAzureScope
         })
     }
 }
+
 
 function Get-PermissionAuditAzureRows
 {
@@ -2963,6 +3142,15 @@ function Get-PermissionAuditAzureRows
     $State.Rows.ToArray()
 }
 
+# ==================================================
+# ^^^^^ Azure Scope Discovery and RBAC Inventory ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Exchange and Purview Connection Verification
+# ==================================================
+
 function Connect-PermissionAuditExchange
 {
     param($Context, [switch]$Compliance)
@@ -3050,6 +3238,15 @@ function Connect-PermissionAuditExchange
         -Endpoint $Connection.ConnectionUri -Prefix $Prefix -Verification 'Imported audit commands bound to this connection; tenant ID and service type matched'
     return $Prefix
 }
+
+# ==================================================
+# ^^^^^ Exchange and Purview Connection Verification ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Purview Compliance RBAC Collector
+# ==================================================
 
 function Get-PermissionAuditComplianceRows
 {
@@ -3149,6 +3346,15 @@ function Get-PermissionAuditComplianceRows
     }
 }
 
+# ==================================================
+# ^^^^^ Purview Compliance RBAC Collector ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Exchange Online RBAC Collector
+# ==================================================
+
 function Get-PermissionAuditExchangeRows
 {
     param([hashtable]$Paths, [string]$Prefix)
@@ -3220,6 +3426,15 @@ function Get-PermissionAuditExchangeRows
     }
 }
 
+# ==================================================
+# ^^^^^ Exchange Online RBAC Collector ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Defender and Cloud PC Role Collectors
+# ==================================================
+
 function Get-PermissionAuditUnifiedRoleRows
 {
     param([object[]]$Groups, [ValidateSet('defender', 'cloudPc')][string]$Provider, [string]$Service)
@@ -3255,17 +3470,28 @@ function Get-PermissionAuditUnifiedRoleRows
     }
 }
 
+
 function Get-PermissionAuditDefenderRows
 {
     param([object[]]$Groups)
     Get-PermissionAuditUnifiedRoleRows -Groups $Groups -Provider defender -Service 'Microsoft Defender RBAC'
 }
 
+
 function Get-PermissionAuditCloudPcRows
 {
     param([object[]]$Groups)
     Get-PermissionAuditUnifiedRoleRows -Groups $Groups -Provider cloudPc -Service 'Windows 365 / Cloud PC RBAC'
 }
+
+# ==================================================
+# ^^^^^ Defender and Cloud PC Role Collectors ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Intune Object Resolution and RBAC Collector
+# ==================================================
 
 function Resolve-PermissionAuditIntuneObject
 {
@@ -3282,6 +3508,7 @@ function Resolve-PermissionAuditIntuneObject
     }
     $Cache[$ObjectId]
 }
+
 
 function Get-PermissionAuditIntuneRows
 {
@@ -3435,6 +3662,15 @@ function Get-PermissionAuditIntuneRows
         }
     }
 }
+# ==================================================
+# ^^^^^ Intune Object Resolution and RBAC Collector ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Fabric and Power BI Workspace Collector
+# ==================================================
+
 function Get-PermissionAuditFabricRows
 {
     param([object[]]$Groups, $Context)
@@ -3490,6 +3726,15 @@ function Get-PermissionAuditFabricRows
     }
 }
 
+# ==================================================
+# ^^^^^ Fabric and Power BI Workspace Collector ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Service Endpoint Validation and Web Paging
+# ==================================================
+
 function Get-PermissionAuditEndpoints
 {
     param([string]$Text, [ValidateSet('AzureDevOps', 'Purview')][string]$Kind)
@@ -3516,6 +3761,7 @@ function Get-PermissionAuditEndpoints
     }
     if ($Seen.Count -eq 0) { throw "No valid $Kind endpoints were supplied." }
 }
+
 
 function Get-PermissionAuditWebCollection
 {
@@ -3565,6 +3811,15 @@ function Get-PermissionAuditWebCollection
         else { $Uri = $null }
     }
 }
+
+# ==================================================
+# ^^^^^ Service Endpoint Validation and Web Paging ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Azure DevOps Permissions Collector
+# ==================================================
 
 function Get-PermissionAuditDevOpsRows
 {
@@ -3682,6 +3937,15 @@ function Get-PermissionAuditDevOpsRows
     }
 }
 
+# ==================================================
+# ^^^^^ Azure DevOps Permissions Collector ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Purview Data Map and Catalog Collector
+# ==================================================
+
 function Get-PermissionAuditPurviewDataMapRows
 {
     param([object[]]$Groups, $Profile, [string]$Endpoints)
@@ -3754,6 +4018,15 @@ function Get-PermissionAuditPurviewDataMapRows
     }
 }
 
+# ==================================================
+# ^^^^^ Purview Data Map and Catalog Collector ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: SharePoint Site Permissions Collector
+# ==================================================
+
 function Get-PermissionAuditSharePointRows
 {
     param([hashtable]$Paths, [string]$AdminUrl)
@@ -3819,6 +4092,15 @@ function Get-PermissionAuditSharePointRows
     }
 }
 
+# ==================================================
+# ^^^^^ SharePoint Site Permissions Collector ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Teams Backing-Group Collector
+# ==================================================
+
 function Get-PermissionAuditTeamsRows
 {
     param([object[]]$Groups)
@@ -3830,6 +4112,15 @@ function Get-PermissionAuditTeamsRows
             -Details 'This PIM-managed Microsoft 365 group backs a team. Access is granted to active individual members/owners, not to nested groups. Private/shared channel membership and per-user permissions are not evaluated.'
     }
 }
+
+# ==================================================
+# ^^^^^ Teams Backing-Group Collector ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Power Platform Permissions Collector
+# ==================================================
 
 function Get-PermissionAuditPowerPlatformRows
 {
@@ -3858,11 +4149,21 @@ function Get-PermissionAuditPowerPlatformRows
 }
 
 # ==================================================
-# ^^^^^ Permission Audit Service Collectors and Connections ^^^^^
+# ^^^^^ Power Platform Permissions Collector ^^^^^
 # ==================================================
 
-# ==================================================
+
+# ============================================================
+# ^^^^^ Permission Audit Service Collectors and Connections ^^^^^
+# ============================================================
+
+
+# ============================================================
 # MARK: Permission Audit Workflow and Export
+# ============================================================
+
+# ==================================================
+# MARK: Selected-Service Module Prerequisites
 # ==================================================
 
 function Get-PermissionAuditModuleRequirements
@@ -3893,6 +4194,7 @@ function Get-PermissionAuditModuleRequirements
     }
 }
 
+
 function Get-PermissionAuditModuleStatus
 {
     param([object[]]$Modules)
@@ -3916,6 +4218,7 @@ function Get-PermissionAuditModuleStatus
     }
 }
 
+
 function Confirm-PermissionAuditModuleSetup
 {
     param([object[]]$Modules)
@@ -3930,6 +4233,7 @@ function Confirm-PermissionAuditModuleSetup
         [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question,
         [System.Windows.Forms.MessageBoxDefaultButton]::Button2) -eq [System.Windows.Forms.DialogResult]::Yes
 }
+
 
 function Initialize-PermissionAuditModules
 {
@@ -3976,6 +4280,15 @@ function Initialize-PermissionAuditModules
     }
 }
 
+# ==================================================
+# ^^^^^ Selected-Service Module Prerequisites ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Audit Progress and Live Results
+# ==================================================
+
 function Set-PermissionAuditProgress
 {
     param([string]$Message)
@@ -3992,6 +4305,7 @@ function Set-PermissionAuditProgress
     }
 }
 
+
 function Send-PermissionAuditLiveRows
 {
     param([AllowEmptyCollection()][object[]]$Rows)
@@ -4000,6 +4314,7 @@ function Send-PermissionAuditLiveRows
         $Script:PermissionAuditMessages.Enqueue([pscustomobject]@{ Kind = 'Rows'; Rows = @($Rows) })
     }
 }
+
 
 function Update-PermissionAuditLiveGrid
 {
@@ -4024,6 +4339,7 @@ function Update-PermissionAuditLiveGrid
     $Script:PermissionAuditLiveHeader.Text = "Live results: $GroupCount PIM group(s), $AssignmentCount role assignment(s) found so far. Export for full details and coverage."
 }
 
+
 function Receive-PermissionAuditMessages
 {
     param($Messages, $Pipeline)
@@ -4046,6 +4362,15 @@ function Receive-PermissionAuditMessages
         foreach ($Information in $Pipeline.Streams.Information.ReadAll()) { Write-UiLog -Context 'Permission Audit' -Message "Audit: $($Information.MessageData)" }
     }
 }
+
+# ==================================================
+# ^^^^^ Audit Progress and Live Results ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Background Audit Runspace
+# ==================================================
 
 function Invoke-PermissionAuditBackground
 {
@@ -4115,6 +4440,15 @@ function Invoke-PermissionAuditBackground
     }
 }
 
+# ==================================================
+# ^^^^^ Background Audit Runspace ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Audit Data Collection and Service Dispatch
+# ==================================================
+
 function Get-PermissionAuditData
 {
     param($Context, [string[]]$Services, [string[]]$AvailableServices, [string]$AdminUrl,
@@ -4178,6 +4512,7 @@ function Get-PermissionAuditData
     }
     finally { $Script:CaptureReportApi = $false; $Script:PermissionAuditLogContext = $null }
 }
+
 
 function Invoke-PermissionAuditCollectors
 {
@@ -4269,6 +4604,15 @@ function Invoke-PermissionAuditCollectors
     }
 }
 
+# ==================================================
+# ^^^^^ Audit Data Collection and Service Dispatch ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Selected-Service Audit Action
+# ==================================================
+
 function Invoke-CrossServicePermissionAudit
 {
     if ($Script:MainForm.UseWaitCursor) { throw 'Wait for the current operation to finish before starting another audit.' }
@@ -4347,6 +4691,15 @@ function Invoke-CrossServicePermissionAudit
     }
 }
 
+# ==================================================
+# ^^^^^ Selected-Service Audit Action ^^^^^
+# ==================================================
+
+
+# ==================================================
+# MARK: Audit Export Paths, Confirmation, and Output
+# ==================================================
+
 function Get-PermissionAuditExportTargets
 {
     param([string]$Path)
@@ -4365,6 +4718,7 @@ function Get-PermissionAuditExportTargets
     }
 }
 
+
 function Confirm-PermissionAuditExportOverwrite
 {
     param([string[]]$Paths)
@@ -4372,6 +4726,7 @@ function Confirm-PermissionAuditExportOverwrite
         'Confirm overwrite', [System.Windows.Forms.MessageBoxButtons]::YesNo,
         [System.Windows.Forms.MessageBoxIcon]::Warning) -eq [System.Windows.Forms.DialogResult]::Yes
 }
+
 
 function Export-CrossServicePermissionAudit
 {
@@ -4394,17 +4749,23 @@ function Export-CrossServicePermissionAudit
 }
 
 # ==================================================
-# ^^^^^ Permission Audit Workflow and Export ^^^^^
+# ^^^^^ Audit Export Paths, Confirmation, and Output ^^^^^
 # ==================================================
 
-# ==================================================
+
+# ============================================================
+# ^^^^^ Permission Audit Workflow and Export ^^^^^
+# ============================================================
+
+
+# ======================================================================
 # ^^^^^ Cross-service Permission Audit ^^^^^
-# ==================================================
+# ======================================================================
 ################################################################################
 
-# ==================================================
+# ======================================================================
 # MARK: Existing Group Eligible Assignments
-# ==================================================
+# ======================================================================
 
 function Get-MemberManagementGroupNameOrId
 {
@@ -4414,6 +4775,7 @@ function Get-MemberManagementGroupNameOrId
     }
     return $Script:ReportGroupBox.Text.Trim()
 }
+
 
 function Show-AddEligibleMembers
 {
@@ -4549,13 +4911,14 @@ function Show-AddEligibleMembers
     finally { $Dialog.Dispose() }
 }
 
-# ==================================================
+# ======================================================================
 # ^^^^^ Existing Group Eligible Assignments ^^^^^
-# ==================================================
+# ======================================================================
 
-# ==================================================
+
+# ======================================================================
 # MARK: Existing Group Member Removal
-# ==================================================
+# ======================================================================
 
 function Get-MemberRemovalPlan
 {
@@ -4639,6 +5002,7 @@ function Get-MemberRemovalPlan
     return $Plan.ToArray()
 }
 
+
 function Invoke-MemberRemoval
 {
     param([Parameter(Mandatory = $true)][string]$GroupId, [Parameter(Mandatory = $true)]$Operation)
@@ -4683,6 +5047,7 @@ function Invoke-MemberRemoval
     return $Result
 }
 
+
 function Invoke-MemberRemovalBatch
 {
     param([Parameter(Mandatory = $true)][string]$GroupId, [Parameter(Mandatory = $true)][object[]]$Plan)
@@ -4707,6 +5072,7 @@ function Invoke-MemberRemovalBatch
     }
     return [pscustomobject]@{ Accepted = $Accepted.ToArray(); Failed = $null; Remaining = @(); ErrorMessage = $null }
 }
+
 
 function Request-MemberRemovalScopes
 {
@@ -4737,6 +5103,7 @@ function Request-MemberRemovalScopes
     $Missing = @($RequiredScopes | Where-Object { $Context.Scopes -notcontains $_ })
     if ($Missing.Count) { throw "Missing Graph permissions: $($Missing -join ', '). No memberships were changed." }
 }
+
 
 function Show-RemoveMembers
 {
@@ -4882,13 +5249,14 @@ function Show-RemoveMembers
     finally { $Dialog.Dispose() }
 }
 
-# ==================================================
+# ======================================================================
 # ^^^^^ Existing Group Member Removal ^^^^^
-# ==================================================
+# ======================================================================
 
-# ==================================================
+
+# ======================================================================
 # MARK: Single Group Workflow and Form Configuration
-# ==================================================
+# ======================================================================
  
 function Invoke-CreateGroupWorkflow
 {
@@ -4945,7 +5313,8 @@ function Invoke-CreateGroupWorkflow
  
     return $Result
 }
- 
+
+
 function Get-GroupTypeName
 {
     param([Parameter(Mandatory = $true)][System.Int32]$Index)
@@ -4960,7 +5329,8 @@ function Get-GroupTypeName
         default { throw 'Select a supported group type.' }
     }
 }
- 
+
+
 function Update-GroupTypeVisibility
 {
     if ($null -eq $Script:GroupTypeBox -or $Script:GroupTypeBox.SelectedIndex -lt 0)
@@ -4983,7 +5353,8 @@ function Update-GroupTypeVisibility
     $Script:ApplyExistingButton.Visible = $IsPim
     $Script:ExistingGroupHint.Visible = $IsPim
 }
- 
+
+
 function Invoke-GroupTypeChanged
 {
     $NewIndex = $Script:GroupTypeBox.SelectedIndex
@@ -5014,7 +5385,8 @@ function Invoke-GroupTypeChanged
     $Script:PreviousGroupTypeIndex = $NewIndex
     Update-GroupTypeVisibility
 }
- 
+
+
 function Get-SingleGroupConfiguration
 {
     param([switch]$PolicyOnly)
@@ -5047,13 +5419,14 @@ function Get-SingleGroupConfiguration
     return ConvertTo-GroupConfiguration -Row $Row
 }
  
-# ==================================================
+# ======================================================================
 # ^^^^^ Single Group Workflow and Form Configuration ^^^^^
-# ==================================================
- 
-# ==================================================
+# ======================================================================
+
+
+# ======================================================================
 # MARK: Bulk Templates, Import, and Creation
-# ==================================================
+# ======================================================================
  
 function Import-BulkFile
 {
@@ -5124,7 +5497,8 @@ function Import-BulkFile
  
     return $NormalizedRows.ToArray()
 }
- 
+
+
 function Set-BulkGrid
 {
     param([Parameter(Mandatory = $true)][System.Object[]]$Configurations)
@@ -5167,7 +5541,8 @@ function Set-BulkGrid
     $Script:BulkGrid.DataSource = $Table
     $Script:BulkCreateButton.Enabled = $true
 }
- 
+
+
 function New-TemplateFile
 {
     $Dialog = New-Object System.Windows.Forms.SaveFileDialog
@@ -5227,7 +5602,8 @@ function New-TemplateFile
     Write-UiLog "Created bulk template: $($Dialog.FileName)"
     Show-Message -Message "Template created:`r`n$($Dialog.FileName)`r`n`r`nFor each row, use GroupType values: $($Script:GroupTypeOptions -join ', '). The XLSX placeholder row must be replaced or removed."
 }
- 
+
+
 function Select-BulkFile
 {
     $Dialog = New-Object System.Windows.Forms.OpenFileDialog
@@ -5260,7 +5636,8 @@ function Select-BulkFile
         Write-UiLog "Bulk import failed: $($_.Exception.Message)"
     }
 }
- 
+
+
 function Export-BulkResults
 {
     param([Parameter(Mandatory = $true)][System.Object[]]$Results)
@@ -5280,7 +5657,8 @@ function Export-BulkResults
     $Results | Export-Csv -LiteralPath $OutputPath -Encoding UTF8
     return $OutputPath
 }
- 
+
+
 function Invoke-BulkCreate
 {
     if ($Script:BulkRows.Count -eq 0)
@@ -5363,13 +5741,14 @@ function Invoke-BulkCreate
     }
 }
  
-# ==================================================
+# ======================================================================
 # ^^^^^ Bulk Templates, Import, and Creation ^^^^^
-# ==================================================
+# ======================================================================
 
-# ==================================================
+
+# ======================================================================
 # MARK: GUI Window Helpers
-# ==================================================
+# ======================================================================
 
 function Show-HelpWindow
 {
@@ -5410,13 +5789,14 @@ function Show-HelpWindow
     $HelpWindow.Show($Script:MainForm) | Out-Null
 }
 
-# ==================================================
+# ======================================================================
 # ^^^^^ GUI Window Helpers ^^^^^
-# ==================================================
+# ======================================================================
 
-# ==================================================
+
+# ======================================================================
 # MARK: GUI Control Helpers
-# ==================================================
+# ======================================================================
  
 function Add-UiLabel
 {
@@ -5438,7 +5818,8 @@ function Add-UiLabel
     $Parent.Controls.Add($Label)
     return $Label
 }
- 
+
+
 function Add-UiTextBox
 {
     param
@@ -5464,6 +5845,7 @@ function Add-UiTextBox
     $Parent.Controls.Add($TextBox)
     return $TextBox
 }
+
 
 function Update-PermissionAuditUrlLayout
 {
@@ -5498,6 +5880,7 @@ function Update-PermissionAuditUrlLayout
     }
 }
 
+
 function Update-PermissionAuditServiceLayout
 {
     $List = $Script:PermissionAuditServiceList
@@ -5512,7 +5895,8 @@ function Update-PermissionAuditServiceLayout
         $Caption.Width = $ColumnWidth - $Caption.Left
     }
 }
- 
+
+
 function Add-UiCheckBox
 {
     param
@@ -5533,7 +5917,8 @@ function Add-UiCheckBox
     $Parent.Controls.Add($CheckBox)
     return $CheckBox
 }
- 
+
+
 function Add-UiNumeric
 {
     param
@@ -5555,7 +5940,8 @@ function Add-UiNumeric
     $Parent.Controls.Add($Numeric)
     return $Numeric
 }
- 
+
+
 function Set-UiButtonStyle
 {
     param
@@ -5582,24 +5968,30 @@ function Set-UiButtonStyle
     }
 }
  
-# ==================================================
+# ======================================================================
 # ^^^^^ GUI Control Helpers ^^^^^
-# ==================================================
+# ======================================================================
 
-# ==================================================
+
+# ================================================================================
 # ^^^^^ Functions ^^^^^
-# ==================================================
+# ================================================================================
 ################################################################################
 
+
 ################################################################################
-# ==================================================
+# ================================================================================
 # MARK: GUI Construction
-# ==================================================
+# ================================================================================
 
-# ==================================================
+# ======================================================================
 # MARK: Main Window and Connection Controls
-# ==================================================
- 
+# ======================================================================
+
+# ============================================================
+# MARK: Main Window and Application Header
+# ============================================================
+
 $Script:MainForm = New-Object System.Windows.Forms.Form
 $Script:MainForm.Text = 'Microsoft Entra PIM Group Manager'
 $Script:MainForm.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
@@ -5627,6 +6019,15 @@ $HelpButton.Size = New-Object System.Drawing.Size(145, 30)
 $HelpButton.Anchor = 'Top, Right'
 $HeaderPanel.Controls.Add($HelpButton)
  
+# ============================================================
+# ^^^^^ Main Window and Application Header ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Graph Connection Controls
+# ============================================================
+
 $ConnectionGroup = New-Object System.Windows.Forms.GroupBox
 $ConnectionGroup.Text = 'Microsoft Graph connection'
 $ConnectionGroup.Location = New-Object System.Drawing.Point(12, 68)
@@ -5663,6 +6064,15 @@ $ConnectionDetailsButton.Size = New-Object System.Drawing.Size(102, 30)
 $ConnectionDetailsButton.Anchor = 'Top, Right'
 $ConnectionGroup.Controls.Add($ConnectionDetailsButton)
  
+# ============================================================
+# ^^^^^ Graph Connection Controls ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Tab Navigation and Drawing Callbacks
+# ============================================================
+
 $Script:TabControl = New-Object System.Windows.Forms.TabControl
 $Script:TabControl.Location = New-Object System.Drawing.Point(12, 142)
 $Script:TabControl.Size = New-Object System.Drawing.Size(1000, 538)
@@ -5699,14 +6109,24 @@ $Script:TabControl.Add_DrawItem({
 $Script:TabControl.Add_SelectedIndexChanged({ $Script:TabControl.Invalidate() })
 $Script:MainForm.Controls.Add($Script:TabControl)
  
-# ==================================================
+# ============================================================
+# ^^^^^ Tab Navigation and Drawing Callbacks ^^^^^
+# ============================================================
+
+
+# ======================================================================
 # ^^^^^ Main Window and Connection Controls ^^^^^
-# ==================================================
- 
-# ==================================================
+# ======================================================================
+
+
+# ======================================================================
 # MARK: Create One Group Tab
-# ==================================================
- 
+# ======================================================================
+
+# ============================================================
+# MARK: Group Identity, Type, and Membership Controls
+# ============================================================
+
 $CreateTab = New-Object System.Windows.Forms.TabPage
 $CreateTab.Text = 'Create One Group'
 $CreateTab.BackColor = [System.Drawing.Color]::White
@@ -5781,6 +6201,15 @@ $Script:ApplyExistingButton.Size = New-Object System.Drawing.Size(220, 30)
 $CreateTab.Controls.Add($Script:ApplyExistingButton)
 $Script:ExistingGroupHint = Add-UiLabel -Parent $CreateTab -Text 'Enter the exact display name or object ID. If multiple groups match, use the object ID. Only PIM settings are changed; no eligible members are added.' -X 215 -Y 212 -Width 700 -Height 38
  
+# ============================================================
+# ^^^^^ Group Identity, Type, and Membership Controls ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: PIM Activation and Assignment Policy Controls
+# ============================================================
+
 $Script:PimGroupBox = New-Object System.Windows.Forms.GroupBox
 $Script:PimGroupBox.Text = 'PIM Member settings'
 $Script:PimGroupBox.Location = New-Object System.Drawing.Point(18, 276)
@@ -5823,6 +6252,15 @@ $Script:AllowPermanentActiveBox.ForeColor = [System.Drawing.Color]::DarkRed
 $Script:RequireMfaActiveBox = Add-UiCheckBox -Parent $ActivePolicyBody -Text 'Require MFA on active assignment' -X 6 -Y 70 -Checked $true -Width 438
 $Script:RequireJustificationActiveBox = Add-UiCheckBox -Parent $ActivePolicyBody -Text 'Require justification on active assignment' -X 6 -Y 100 -Checked $true -Width 438
 
+# ============================================================
+# ^^^^^ PIM Activation and Assignment Policy Controls ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Eligible Member Input and Create Button
+# ============================================================
+
 $Script:EligibleMembersLabel = Add-UiLabel -Parent $CreateTab -Text "Eligible member UPNs (optional)`r`nSeparate with commas, semicolons, or new lines." -X 18 -Y 518 -Width 330 -Height 50
 $Script:EligibleMembersBox = Add-UiTextBox -Parent $CreateTab -X 350 -Y 518 -Width 600 -Height 50 -Multiline $true
 $CreateHint = Add-UiLabel -Parent $CreateTab -Text 'This assigns listed users as PIM-eligible members, not active members. Entra role assignment to the group is a separate step.' -X 18 -Y 574 -Width 745 -Height 42
@@ -5833,13 +6271,19 @@ $CreateButton.Location = New-Object System.Drawing.Point(780, 574)
 $CreateButton.Size = New-Object System.Drawing.Size(170, 34)
 $CreateTab.Controls.Add($CreateButton)
  
-# ==================================================
+# ============================================================
+# ^^^^^ Eligible Member Input and Create Button ^^^^^
+# ============================================================
+
+
+# ======================================================================
 # ^^^^^ Create One Group Tab ^^^^^
-# ==================================================
- 
-# ==================================================
+# ======================================================================
+
+
+# ======================================================================
 # MARK: Bulk Create Tab
-# ==================================================
+# ======================================================================
  
 $BulkTab = New-Object System.Windows.Forms.TabPage
 $BulkTab.Text = 'Bulk Create'
@@ -5888,13 +6332,18 @@ $Script:BulkCreateButton.Anchor = 'Bottom, Right'
 $Script:BulkCreateButton.Enabled = $false
 $BulkTab.Controls.Add($Script:BulkCreateButton)
  
-# ==================================================
+# ======================================================================
 # ^^^^^ Bulk Create Tab ^^^^^
-# ==================================================
- 
-# ==================================================
+# ======================================================================
+
+
+# ======================================================================
 # MARK: Assignment Reports Tab
-# ==================================================
+# ======================================================================
+
+# ============================================================
+# MARK: Assignment Layout and Query Controls
+# ============================================================
 
 $ReportTab = New-Object System.Windows.Forms.TabPage
 $ReportTab.Text = 'Assignments'
@@ -5969,6 +6418,15 @@ $ReportEntraRolesButton.Size = New-Object System.Drawing.Size(150, 32)
 $AllGroupsSection.Controls.Add($ReportEntraRolesButton)
 $ReportHint = Add-UiLabel -Parent $AllGroupsSection -Text 'Role-assignable groups only. Verify direct members and role scope.' -X 510 -Y 24 -Width 415 -Height 32
 $ReportHint.ForeColor = [System.Drawing.Color]::DimGray
+# ============================================================
+# ^^^^^ Assignment Layout and Query Controls ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Assignment Status, Results Grid, and Export Button
+# ============================================================
+
 $Script:ReportStatus = Add-UiLabel -Parent $ReportTab -Text 'No report run.' -X 18 -Y 202 -Width 930 -Height 28
 $Script:ReportStatus.Dock = [System.Windows.Forms.DockStyle]::Fill
 $Script:ReportStatus.Margin = New-Object System.Windows.Forms.Padding(18, 0, 18, 0)
@@ -6006,13 +6464,23 @@ $Script:ReportExportButton.Margin = New-Object System.Windows.Forms.Padding(0)
 $Script:ReportExportButton.Enabled = $false
 $ReportFooter.Controls.Add($Script:ReportExportButton)
 
-# ==================================================
-# ^^^^^ Assignment Reports Tab ^^^^^
-# ==================================================
+# ============================================================
+# ^^^^^ Assignment Status, Results Grid, and Export Button ^^^^^
+# ============================================================
 
-# ==================================================
+
+# ======================================================================
+# ^^^^^ Assignment Reports Tab ^^^^^
+# ======================================================================
+
+
+# ======================================================================
 # MARK: Permission Audit Tab
-# ==================================================
+# ======================================================================
+
+# ============================================================
+# MARK: Audit Tab Layout and Responsive Header
+# ============================================================
 
 $PermissionAuditTab = New-Object System.Windows.Forms.TabPage
 $PermissionAuditTab.Text = 'Permission Audit'
@@ -6043,6 +6511,15 @@ $PermissionAuditHeader.AutoScroll = $true
 $PermissionAuditHeader.AutoScrollMinSize = New-Object System.Drawing.Size(780, 300)
 $PermissionAuditLayout.Controls.Add($PermissionAuditHeader, 0, 0)
 [void](Add-UiLabel -Parent $PermissionAuditHeader -Text 'All PIM-managed groups (including non-role-assignable). Select services to audit:' -X 18 -Y 8 -Width 720 -Height 24)
+# ============================================================
+# ^^^^^ Audit Tab Layout and Responsive Header ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Audit Service Selection Controls
+# ============================================================
+
 $Script:PermissionAuditServiceList = New-Object System.Windows.Forms.Panel
 $Script:PermissionAuditServiceList.Location = New-Object System.Drawing.Point(18, 36)
 $Script:PermissionAuditServiceList.Font = $Script:MainForm.Font
@@ -6123,6 +6600,15 @@ foreach ($ServiceBox in $Script:PermissionAuditServiceBoxes)
 $Script:PermissionAuditMinimumWidth = 36 + 12 + 3 * $MinimumColumnWidth
 $PermissionAuditHeader.Add_ClientSizeChanged({ Update-PermissionAuditServiceLayout })
 Update-PermissionAuditServiceLayout
+# ============================================================
+# ^^^^^ Audit Service Selection Controls ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Audit Endpoint Inputs and Scope Legend
+# ============================================================
+
 $PermissionAuditAdminUrlLabel = Add-UiLabel -Parent $PermissionAuditHeader -Text 'SharePoint admin URL' -X 18 -Y ($Script:PermissionAuditServiceList.Bottom + 10) -Width 165 -Height 24
 $Script:PermissionAuditAdminUrl = Add-UiTextBox -Parent $PermissionAuditHeader -X 190 -Y ($Script:PermissionAuditServiceList.Bottom + 8) -Width 548
 $PermissionAuditDevOpsLabel = Add-UiLabel -Parent $PermissionAuditHeader -Text 'DevOps organization URLs' -X 18 -Y ($Script:PermissionAuditServiceList.Bottom + 42) -Width 165 -Height 24
@@ -6159,6 +6645,16 @@ foreach ($UrlRow in $Script:PermissionAuditUrlRows)
     $UrlRow.CheckBox.Add_CheckedChanged({ Update-PermissionAuditUrlLayout })
 }
 Update-PermissionAuditUrlLayout
+
+# ============================================================
+# ^^^^^ Audit Endpoint Inputs and Scope Legend ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Audit Progress Labels and Live Results Grid
+# ============================================================
+
 $Script:PermissionAuditStatus = Add-UiLabel -Parent $PermissionAuditTab -Text 'No permission audit run.' -X 18 -Y 0 -Width 720 -Height 42
 $Script:PermissionAuditStatus.Dock = [System.Windows.Forms.DockStyle]::Fill
 $Script:PermissionAuditStatus.AutoEllipsis = $true
@@ -6204,6 +6700,15 @@ foreach ($LiveColumn in @(@('GroupName', 30), @('Dashboard/Portal', 20), @('Role
     $Script:PermissionAuditLiveGrid.Columns[$ColumnIndex].FillWeight = $LiveColumn[1]
 }
 $PermissionAuditLivePanel.Controls.Add($Script:PermissionAuditLiveGrid, 0, 1)
+# ============================================================
+# ^^^^^ Audit Progress Labels and Live Results Grid ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Audit Run Button and Footer Layout
+# ============================================================
+
 $PermissionAuditFooter = New-Object System.Windows.Forms.FlowLayoutPanel
 $PermissionAuditFooter.Dock = [System.Windows.Forms.DockStyle]::Fill
 $PermissionAuditFooter.Margin = New-Object System.Windows.Forms.Padding(0)
@@ -6222,13 +6727,24 @@ $PermissionAuditFooter.Add_SizeChanged({
     $Script:PermissionAuditScanStatus.Width = [Math]::Max(100, $Sender.ClientSize.Width - $Sender.Padding.Horizontal - 220 - 16)
 })
 Set-UiButtonStyle -Button $PermissionAuditRunButton
-# ==================================================
-# ^^^^^ Permission Audit Tab ^^^^^
-# ==================================================
 
-# ==================================================
+# ============================================================
+# ^^^^^ Audit Run Button and Footer Layout ^^^^^
+# ============================================================
+
+
+# ======================================================================
+# ^^^^^ Permission Audit Tab ^^^^^
+# ======================================================================
+
+
+# ======================================================================
 # MARK: Activity Log
-# ==================================================
+# ======================================================================
+
+# ============================================================
+# MARK: Shared Audit Export and Log Controls
+# ============================================================
 
 $PermissionAuditExportLabel = Add-UiLabel -Parent $Script:MainForm -Text 'Export audit' -X 12 -Y 692 -Width 85 -Height 30
 $PermissionAuditExportLabel.Anchor = 'Bottom, Left'
@@ -6264,6 +6780,15 @@ $Script:PermissionAuditExportButton.Size = New-Object System.Drawing.Size(140, 3
 $Script:PermissionAuditExportButton.Anchor = 'Bottom, Right'
 $Script:PermissionAuditExportButton.Enabled = $false
 $Script:MainForm.Controls.Add($Script:PermissionAuditExportButton)
+
+# ============================================================
+# ^^^^^ Shared Audit Export and Log Controls ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Activity Log Grid and Entry Detail Dialog
+# ============================================================
 
 $Script:LogBox = New-Object System.Windows.Forms.DataGridView
 $Script:LogBox.ReadOnly = $true
@@ -6306,7 +6831,16 @@ $Script:LogBox.Add_CellDoubleClick({
     finally { $Dialog.Dispose() }
 })
 $Script:MainForm.Controls.Add($Script:LogBox)
- 
+
+# ============================================================
+# ^^^^^ Activity Log Grid and Entry Detail Dialog ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Shared Button Styling
+# ============================================================
+
 foreach ($Button in @($CheckConnectionButton, $DisconnectButton, $ConnectionDetailsButton, $Script:ApplyExistingButton, $TemplateButton, $ImportBulkButton, $Script:AuditBrowseButton, $Script:PermissionAuditExportBrowseButton, $Script:PermissionAuditExportButton, $HelpButton, $ReportOneButton, $ReportAllButton, $ReportPermanentButton, $ReportEntraRolesButton, $Script:ReportExportButton, $RemoveMembersButton, $AddEligibleButton))
 {
     Set-UiButtonStyle -Button $Button
@@ -6320,24 +6854,35 @@ foreach ($Button in @($ConnectButton, $CreateButton, $Script:BulkCreateButton))
     Set-UiButtonStyle -Button $Button -Primary $true
 }
  
-# ==================================================
+# ============================================================
+# ^^^^^ Shared Button Styling ^^^^^
+# ============================================================
+
+
+# ======================================================================
 # ^^^^^ Activity Log ^^^^^
-# ==================================================
+# ======================================================================
 
-# ==================================================
+
+# ================================================================================
 # ^^^^^ GUI Construction ^^^^^
-# ==================================================
+# ================================================================================
 ################################################################################
 
+
 ################################################################################
-# ==================================================
+# ================================================================================
 # MARK: GUI Event Handlers
-# ==================================================
+# ================================================================================
 
-# ==================================================
+# ======================================================================
 # MARK: Form and Graph Connection Events
-# ==================================================
- 
+# ======================================================================
+
+# ============================================================
+# MARK: Group Type Selection and Help Events
+# ============================================================
+
 $Script:GroupTypeBox.Add_SelectedIndexChanged({ Invoke-GroupTypeChanged })
 $HelpButton.Add_Click({
     try
@@ -6350,6 +6895,15 @@ $HelpButton.Add_Click({
         Show-Message -Message $_.Exception.Message -Title 'Help window failed to open' -Icon Error
     }
 })
+# ============================================================
+# ^^^^^ Group Type Selection and Help Events ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Audit Export and Log Destination Events
+# ============================================================
+
 $Script:PermissionAuditExportBrowseButton.Add_Click({
     if ($Script:MainForm.UseWaitCursor)
     {
@@ -6419,12 +6973,30 @@ $Script:AuditBrowseButton.Add_Click({
         $Dialog.Dispose()
     }
 })
+# ============================================================
+# ^^^^^ Audit Export and Log Destination Events ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Assignment Policy Toggle Events
+# ============================================================
+
 $Script:AllowPermanentEligibleBox.Add_CheckedChanged({
     $Script:EligibilityDaysBox.Enabled = -not $Script:AllowPermanentEligibleBox.Checked
 })
 $Script:AllowPermanentActiveBox.Add_CheckedChanged({
     $Script:ActiveAssignmentDaysBox.Enabled = -not $Script:AllowPermanentActiveBox.Checked
 })
+# ============================================================
+# ^^^^^ Assignment Policy Toggle Events ^^^^^
+# ============================================================
+
+
+# ============================================================
+# MARK: Graph Login, Verification, and Disconnect Events
+# ============================================================
+
 $ConnectButton.Add_Click({
     try
     {
@@ -6502,13 +7074,19 @@ $DisconnectButton.Add_Click({
         Show-Message -Message $_.Exception.Message -Title 'Disconnect failed' -Icon Error
     }
 })
-# ==================================================
+# ============================================================
+# ^^^^^ Graph Login, Verification, and Disconnect Events ^^^^^
+# ============================================================
+
+
+# ======================================================================
 # ^^^^^ Form and Graph Connection Events ^^^^^
-# ==================================================
- 
-# ==================================================
+# ======================================================================
+
+
+# ======================================================================
 # MARK: Single Group Creation and PIM Recovery Events
-# ==================================================
+# ======================================================================
  
 $CreateButton.Add_Click({
     try
@@ -6605,13 +7183,14 @@ $Script:ApplyExistingButton.Add_Click({
         $Script:MainForm.UseWaitCursor = $false
     }
 })
-# ==================================================
+# ======================================================================
 # ^^^^^ Single Group Creation and PIM Recovery Events ^^^^^
-# ==================================================
- 
-# ==================================================
+# ======================================================================
+
+
+# ======================================================================
 # MARK: Bulk Creation Events
-# ==================================================
+# ======================================================================
  
 $TemplateButton.Add_Click({
     try
@@ -6637,13 +7216,14 @@ $ImportBulkButton.Add_Click({
 })
 $Script:BulkCreateButton.Add_Click({ Invoke-BulkCreate })
  
-# ==================================================
+# ======================================================================
 # ^^^^^ Bulk Creation Events ^^^^^
-# ==================================================
+# ======================================================================
 
-# ==================================================
+
+# ======================================================================
 # MARK: Assignment Events
-# ==================================================
+# ======================================================================
 
 $ReportOneButton.Add_Click({ Invoke-AssignmentReport -Mode 'OneEligible' })
 $ReportAllButton.Add_Click({ Invoke-AssignmentReport -Mode 'AllEligible' })
@@ -6674,17 +7254,18 @@ $Script:ReportExportButton.Add_Click({
     }
 })
 
-# ==================================================
+# ======================================================================
 # ^^^^^ Assignment Events ^^^^^
-# ==================================================
+# ======================================================================
 
-# ==================================================
+
+# ======================================================================
 # MARK: Permission Audit Events
-# ==================================================
+# ======================================================================
 
-# ==================================================
+# ============================================================
 # MARK: Permission Audit Selection Events
-# ==================================================
+# ============================================================
 
 foreach ($ServiceRow in $Script:PermissionAuditServiceList.Controls)
 {
@@ -6705,9 +7286,14 @@ foreach ($ServiceRow in $Script:PermissionAuditServiceList.Controls)
     }
 }
 
-# ==================================================
+# ============================================================
 # ^^^^^ Permission Audit Selection Events ^^^^^
-# ==================================================
+# ============================================================
+
+
+# ============================================================
+# MARK: Permission Audit Run and Export Events
+# ============================================================
 
 $PermissionAuditRunButton.Add_Click({ Invoke-CrossServicePermissionAudit })
 $Script:PermissionAuditExportButton.Add_Click({
@@ -6719,13 +7305,19 @@ $Script:PermissionAuditExportButton.Add_Click({
     }
 })
 
-# ==================================================
-# ^^^^^ Permission Audit Events ^^^^^
-# ==================================================
+# ============================================================
+# ^^^^^ Permission Audit Run and Export Events ^^^^^
+# ============================================================
 
-# ==================================================
+
+# ======================================================================
+# ^^^^^ Permission Audit Events ^^^^^
+# ======================================================================
+
+
+# ======================================================================
 # MARK: GUI Lifecycle Events
-# ==================================================
+# ======================================================================
 
 $Script:MainForm.Add_Shown({
     $Script:MainForm.BringToFront()
@@ -6757,23 +7349,25 @@ $Script:MainForm.Add_FormClosing({
     }
 })
 
-# ==================================================
+# ======================================================================
 # ^^^^^ GUI Lifecycle Events ^^^^^
-# ==================================================
+# ======================================================================
 
-# ==================================================
+
+# ================================================================================
 # ^^^^^ GUI Event Handlers ^^^^^
-# ==================================================
+# ================================================================================
 ################################################################################
 
+
 ################################################################################
-# ==================================================
+# ================================================================================
 # MARK: GUI Startup
-# ==================================================
+# ================================================================================
 
-# ==================================================
+# ======================================================================
 # MARK: Initialize and Display the GUI
-# ==================================================
+# ======================================================================
 
 Update-GroupTypeVisibility
 $WorkingArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -6787,20 +7381,21 @@ $Script:MainForm.Size = New-Object System.Drawing.Size(
 )
 [void]$Script:MainForm.ShowDialog()
  
-# ==================================================
+# ======================================================================
 # ^^^^^ Initialize and Display the GUI ^^^^^
-# ==================================================
+# ======================================================================
 
-# ==================================================
+
+# ================================================================================
 # ^^^^^ GUI Startup ^^^^^
-# ==================================================
+# ================================================================================
 ################################################################################
 }
 
 ################################################################################
-# ==================================================
+# ================================================================================
 # MARK: Cleanup
-# ==================================================
+# ================================================================================
 
 finally
 {
@@ -6834,8 +7429,8 @@ finally
     }
 }
 
-# ==================================================
+# ================================================================================
 # ^^^^^ Cleanup ^^^^^
-# ==================================================
+# ================================================================================
 ################################################################################
 }

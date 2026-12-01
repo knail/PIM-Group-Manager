@@ -2,7 +2,7 @@
  
 **PIM Group Manager** is a PowerShell-based graphical tool for creating Microsoft Entra groups.
  
-**Version 1.6** adds richer Azure IAM, Purview, and Intune audit exports, live results, and responsive three-column service selections.
+**Version 1.7** adds selected-service module checks with approval-based installation/loading, plus clearer source sections and hierarchy-based dividers.
 
 Although the tool runs through PowerShell, most group creation and configuration tasks are completed through the graphical interface. You do not need to manually run Microsoft Graph commands to create groups.
  
@@ -25,23 +25,65 @@ Larger, bold tabs highlight the selected tab in blue. Assignment results resize 
 
 The separate **Permission audit** tab inventories cross-service permissions for **all PIM-managed groups**, including groups that are not role-assignable. It preserves the existing assignment reports and group-management actions.
 
+## Changelog
+
+### 1.7 — 2026-12-01
+
+- Added selected-service module checks in the audit runspace, including the ExchangeOnlineManagement 3.2.0 minimum.
+- Added explicit approval before installing missing modules from PSGallery for CurrentUser or loading installed modules. Suitable versions are reused without updating; cancellation or setup failure stops collection with feedback.
+- Added clearer source subsections, nesting-based header/footer divider widths, automated structure checks, and updated review/maintenance instructions.
+
+### 1.6
+
+- Added richer Azure IAM, Purview and Intune inventory exports, live results, and responsive three-column service selections.
+
 ## Script organization
 
-[PIM-Group-Manager.ps1](PIM-Group-Manager.ps1) remains a single executable script. Major blocks are separated by full-width `########` lines; the existing `MARK:` headers, matching `^^^^^` footers, comments, and help text are retained.
+[PIM-Group-Manager.ps1](PIM-Group-Manager.ps1) remains a single executable script. Major blocks are separated by full-width `########` lines. Each section and subsection uses a `# MARK: Section Name` header and a matching `# ^^^^^ Section Name ^^^^^` footer, both surrounded by equals-sign divider lines. Two blank lines separate completed section blocks and consecutive functions, making boundaries easier to scan without changing execution order.
+
+Divider widths indicate nesting depth, counting only the equals signs after `# `. Each section's opening and closing markers use the same width; each deeper level shortens the divider by ten characters.
+
+| Depth | Equals signs | Example |
+| --- | --- | --- |
+| 1 — major block | 80 | Functions |
+| 2 — section | 70 | Cross-service Permission Audit |
+| 3 — subsection | 60 | Permission Audit Workflow and Export |
+| 4 — nested subsection | 50 | Audit Export Paths, Confirmation, and Output |
 
 Read the script in this order:
 
 1. **Script Information** — purpose, prerequisites, usage and changelog.
-2. **Startup and Configuration** — single-instance guard, prerequisites, help content and initial state.
-3. **Functions** — all function definitions, grouped by task, including GUI window/control helpers. **Cross-service Permission Audit** has separate subsections for shared helpers, group discovery/access paths, service collectors/connections, and workflow/export.
-4. **GUI Construction** — main window, tabs, controls and styling.
-5. **GUI Event Handlers** — connection, group-management, report, permission-audit and window lifecycle handlers.
+2. **Startup and Configuration** — separately marked single-instance guard, host/Windows Forms initialization, in-app help content, and initial application state/defaults.
+3. **Functions** — all function definitions, grouped by task: validation/logging, Graph connections, group creation and PIM policy/eligibility, assignment reports, cross-service audits, member actions, single/bulk workflows, then GUI window/control helpers. Shared report summaries and exports remain in **Read-only Assignment Reports** because both reporting workflows reuse them.
+4. **GUI Construction** — main window and connection controls; create, bulk, assignment and audit tabs; shared export/log controls; activity-log grid; button styling. Larger tabs have their own layout, input, policy, results and action-control subsections.
+5. **GUI Event Handlers** — help/group-type selection, destination browsing, policy toggles, Graph connections, group-management actions, assignment actions, permission-audit selection/run/export and window lifecycle handlers.
 6. **GUI Startup** — initial group-type visibility, screen sizing and display.
 7. **Cleanup** — window disposal and single-instance guard release.
 
-Control-specific layout/drawing callbacks stay beside their controls; dialog callbacks stay inside their existing functions. The organization change does not change function bodies or access-management behavior.
+Within **Cross-service Permission Audit**, use these subsection groups:
 
-Function names use PowerShell-approved verbs. The group-type selection handler is named `Invoke-GroupTypeChanged`; its behavior is unchanged.
+| Group | Review focus |
+| --- | --- |
+| Shared helpers; group discovery and access paths | Report row shape, read retries, connection records, Graph consent, complete PIM inventory and parent-group traversal. |
+| Service collectors and connections | Named boundaries for Entra/application roles, Azure connection/paging and scope/RBAC inventory, Exchange/Purview connection verification, Purview compliance, Exchange, Defender/Cloud PC, Intune, Fabric, endpoint/web helpers, DevOps, Purview Data Map, SharePoint, Teams and Power Platform. |
+| Selected-service module prerequisites | Required-module mapping, installed/loaded status, explicit setup approval and installation/loading. |
+| Audit progress and live results; background audit runspace | Worker/UI message forwarding, live results, runspace creation/reuse and pipeline disposal. |
+| Audit data collection and service dispatch | Inventory, selected/unselected service coverage, per-service boundaries and diagnostics snapshots. |
+| Selected-service audit action; audit export paths, confirmation, and output | GUI operation locking, prerequisite checks, confirmation, collection, export destinations and overwrite handling. |
+
+Control-specific drawing, sizing, text-change and URL-visibility callbacks stay beside the controls they configure. Dialog-local controls and callbacks stay inside their owning functions, such as `Show-AddEligibleMembers` and `Show-RemoveMembers`, to preserve scope and disposal behavior. Main-window click and lifecycle handlers are grouped in **GUI Event Handlers**. This layout pass changes comments and whitespace, not executable statements, function order or access-management behavior.
+
+Function names use PowerShell-approved verbs. The group-type selection handler is named `Invoke-GroupTypeChanged`.
+
+### Review and maintenance instructions
+
+- Start with the comment-based help and requirements, then follow the seven major blocks above. Search for `# MARK:` to navigate sections; header/footer names must match exactly and remain properly nested.
+- Keep all function definitions in **Functions**, before **GUI Construction**. Place new functions beside the existing helpers, collector or workflow they support; do not interleave initialization or GUI construction with function definitions.
+- Keep control creation/styling in **GUI Construction** and main-window action wiring in **GUI Event Handlers**. Retain the control-local and dialog-local callback exceptions described above.
+- Use the existing header/footer format for new logical sections, with divider widths determined by nesting depth as shown above. Match both dividers around each marker and use the same width for its corresponding header/footer. Leave two blank lines between completed sections and between consecutive function definitions. Preserve existing function/variable names, comments, section boundaries and execution order unless a requested behavior change requires otherwise.
+- Trace a GUI action from its event handler to its workflow, validation/consent, Graph or service calls, audit logging, error handling and exported results. Distinguish read-only collectors from group creation, PIM policy changes and member add/remove actions.
+- For a service change, review its module requirements, Graph scopes, tenant/endpoint verification, collector, coverage limits and export diagnostics together. Update the in-app help and this README if operator behavior changes.
+- Run the existing offline tests in Windows PowerShell 5.1/STA. [Startup.Tests.ps1](tests/Startup.Tests.ps1) checks that section markers are balanced, divider widths match nesting depth, functions remain together and main-window click/lifecycle handlers remain in their event block. The other suites cover diagnostics, assignment reports, permission audits and GUI layout. Offline tests do not replace live tenant validation.
 
 ## GUI examples
 
