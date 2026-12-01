@@ -124,6 +124,77 @@ function Get-AzRoleAssignment
 # ==================================================
 
 # ==================================================
+# MARK: Selected-Service Module Prerequisites
+# ==================================================
+
+& {
+    $Requirements = @(Get-PermissionAuditModuleRequirements -Services @('Azure resource RBAC', 'Power Platform permissions',
+        'Microsoft Purview compliance RBAC', 'Exchange Online RBAC', 'Fabric / Power BI workspace roles',
+        'SharePoint site permissions', 'Azure DevOps permissions', 'Purview Data Map / catalog roles'))
+    Assert-True (($Requirements.Name -join '|') -eq
+        'Microsoft.Graph.Authentication|Az.Accounts|Az.Resources|ExchangeOnlineManagement|MicrosoftPowerBIMgmt.Profile|MicrosoftPowerBIMgmt.Workspaces|Microsoft.Online.SharePoint.PowerShell') 'Selected services must include all required modules without duplicate shared dependencies or optional ImportExcel.'
+    $GraphOnly = @(Get-PermissionAuditModuleRequirements -Services @('Entra directory roles', 'Microsoft Intune RBAC',
+        'Windows 365 / Cloud PC RBAC', 'Microsoft Defender RBAC', 'Enterprise application role assignments', 'Teams permissions'))
+    Assert-True ($GraphOnly.Count -eq 1 -and $GraphOnly[0].Name -eq 'Microsoft.Graph.Authentication') 'Graph-backed collectors must not require unrelated service modules.'
+    $PowerPlatform = @(Get-PermissionAuditModuleRequirements -Services @('Power Platform permissions'))
+    Assert-True (($PowerPlatform.Name -join '|') -eq 'Microsoft.Graph.Authentication|Az.Accounts') 'Power Platform must not require Azure resource RBAC modules.'
+    $Exchange = @($Requirements | Where-Object Name -eq 'ExchangeOnlineManagement')
+    Assert-True ($Exchange.Count -eq 1 -and $Exchange[0].MinimumVersion -eq [version]'3.2.0') 'Both Exchange services must enforce the supported minimum module version.'
+
+    $ModuleState = @{ Installed = @([version]'3.1.0'); Loaded = @(); FailInstall = $false; FailImport = $false; SkipImport = $false }
+    $ModuleActions = [System.Collections.Generic.List[string]]::new()
+    function Get-Module
+    {
+        param($Name, [switch]$ListAvailable, $ErrorAction)
+        $Versions = if ($ListAvailable) { $ModuleState.Installed } else { $ModuleState.Loaded }
+        foreach ($Version in $Versions) { [pscustomobject]@{ Name = $Name; Version = $Version } }
+    }
+    function Install-Module
+    {
+        param($Name, $Repository, $Scope, $MinimumVersion, $ErrorAction)
+        $ModuleActions.Add("Install:$Name")
+        Assert-True ($Repository -eq 'PSGallery' -and $Scope -eq 'CurrentUser' -and $MinimumVersion -eq [version]'3.2.0' -and
+            $ErrorAction -eq 'Stop') 'Approved installation must use PSGallery, CurrentUser, the minimum version and terminating errors.'
+        if ($ModuleState.FailInstall) { throw 'Mock installation denied' }
+        $ModuleState.Installed = @([version]'3.2.0')
+    }
+    function Import-Module
+    {
+        param($Name, $MinimumVersion, [switch]$Global, $ErrorAction)
+        $ModuleActions.Add("Import:$Name")
+        Assert-True ($Global -and $MinimumVersion -eq [version]'3.2.0' -and $ErrorAction -eq 'Stop') 'Imports must remain available to subsequent collector calls and enforce the minimum version.'
+        if ($ModuleState.FailImport) { throw 'Mock import failure' }
+        if (-not $ModuleState.SkipImport) { $ModuleState.Loaded = @([version]'3.2.0') }
+    }
+
+    $Status = @(Get-PermissionAuditModuleStatus -Modules $Exchange)
+    Assert-True ($Status[0].NeedsInstall -and $Status[0].NeedsImport) 'An installed but unsupported module version must require installation and loading.'
+    Initialize-PermissionAuditModules -Modules $Exchange
+    Assert-True (($ModuleActions -join '|') -eq 'Install:ExchangeOnlineManagement|Import:ExchangeOnlineManagement') 'Missing or outdated modules must be installed before importing.'
+    $ModuleActions.Clear()
+    Initialize-PermissionAuditModules -Modules $Exchange
+    Assert-True ($ModuleActions.Count -eq 0) 'A suitable loaded module must not be reinstalled, updated or imported again.'
+    $ModuleState.Loaded = @()
+    Initialize-PermissionAuditModules -Modules $Exchange
+    Assert-True (($ModuleActions -join '|') -eq 'Import:ExchangeOnlineManagement') 'A suitable installed module must only be loaded, without installation.'
+    $ModuleState.Loaded = @()
+    $ModuleState.Installed = @()
+    $ModuleState.FailInstall = $true
+    Assert-Fails { Initialize-PermissionAuditModules -Modules $Exchange } 'Could not prepare module ExchangeOnlineManagement: Mock installation denied'
+    $ModuleState.FailInstall = $false
+    $ModuleState.Installed = @([version]'3.2.0')
+    $ModuleState.FailImport = $true
+    Assert-Fails { Initialize-PermissionAuditModules -Modules $Exchange } 'Could not prepare module ExchangeOnlineManagement: Mock import failure'
+    $ModuleState.FailImport = $false
+    $ModuleState.SkipImport = $true
+    Assert-Fails { Initialize-PermissionAuditModules -Modules $Exchange } 'suitable module version was not loaded'
+}
+
+# ==================================================
+# ^^^^^ Selected-Service Module Prerequisites ^^^^^
+# ==================================================
+
+# ==================================================
 # MARK: PIM Inventory and Access Paths
 # ==================================================
 
@@ -753,6 +824,53 @@ try
     $AuditFunction = $Ast.Find({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq 'Invoke-CrossServicePermissionAudit' }, $true)
     $Confirmation = $AuditFunction.Body.Find({ param($Node) $Node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $Node.Member.Value -eq 'Show' }, $true)
     . ([scriptblock]::Create($AuditFunction.Extent.Text.Replace($Confirmation.Extent.Text, '[System.Windows.Forms.DialogResult]::Yes')))
+    & {
+        function Invoke-PermissionAuditBackground
+        {
+            param($Operation, $Parameters)
+            if ($Operation -ne 'CheckModules') { throw 'Declined setup must not prepare modules or collect data.' }
+            [pscustomobject]@{ Name = 'Microsoft.Graph.Authentication'; MinimumVersion = [version]'0.0'; Status = 'Load required'; NeedsImport = $true }
+        }
+        function Confirm-PermissionAuditModuleSetup { param($Modules) return $false }
+        Invoke-CrossServicePermissionAudit
+        Assert-True ($Script:PermissionAuditStatus.Text -match '^Audit cancelled: module' -and
+            -not $Script:PermissionAuditExportButton.Enabled -and $ConnectionGroup.Enabled -and
+            -not $Script:MainForm.UseWaitCursor) 'Declining module setup must cancel before installing/loading or querying services and restore the GUI.'
+    }
+    & {
+        $Setup = @{ Fail = $false; Error = $null; Operations = [System.Collections.Generic.List[string]]::new() }
+        function Invoke-PermissionAuditBackground
+        {
+            param($Operation = 'Collect', $Parameters)
+            $Setup.Operations.Add($Operation)
+            switch ($Operation)
+            {
+                'CheckModules' {
+                    [pscustomobject]@{ Name = 'Microsoft.Graph.Authentication'; MinimumVersion = [version]'0.0'; Status = 'Load required'; NeedsImport = $true }
+                }
+                'PrepareModules' {
+                    if ($Setup.Fail) { throw 'Mock prerequisite setup failure' }
+                }
+                'Collect' {
+                    [pscustomobject]@{
+                        Rows = @(New-PermissionAuditRow -Group $Group -Service 'PIM group inventory' -RecordType Group)
+                        Diagnostics = [pscustomobject]@{ GroupCount = 1 }
+                    }
+                }
+            }
+        }
+        function Confirm-PermissionAuditModuleSetup { param($Modules) return $true }
+        function Show-Message { param($Message, $Title, $Icon) $Setup.Error = $Message }
+        Invoke-CrossServicePermissionAudit
+        Assert-True (($Setup.Operations -join '|') -eq 'CheckModules|PrepareModules|Collect' -and
+            $null -eq $Setup.Error -and $Script:PermissionAuditExportButton.Enabled) 'Approved setup must finish before discovery/collection and allow the audit to publish results.'
+        $Setup.Operations.Clear()
+        $Setup.Fail = $true
+        Invoke-CrossServicePermissionAudit
+        Assert-True (($Setup.Operations -join '|') -eq 'CheckModules|PrepareModules' -and
+            $Setup.Error -eq 'Mock prerequisite setup failure' -and -not $Script:PermissionAuditExportButton.Enabled -and
+            $ConnectionGroup.Enabled -and -not $Script:MainForm.UseWaitCursor) 'Setup failures must notify the user, stop before discovery/collection, invalidate exports and restore GUI controls.'
+    }
     $Data = Get-PermissionAuditData -Context $Context -Services @('Teams permissions') -AvailableServices $Script:PermissionAuditServices
     Assert-True ($Data.Diagnostics.GroupCount -eq 2 -and
         @($Data.Rows | Where-Object { $_.Service -eq 'Microsoft Purview compliance RBAC' -and $_.Status -eq 'Not selected' }).Count -eq 1 -and
@@ -788,6 +906,18 @@ try
             RunCount = $Script:WorkerAuditCount
         }
     }
+    function Get-PermissionAuditModuleStatus
+    {
+        param($Modules)
+        foreach ($Module in $Modules)
+        {
+            [pscustomobject]@{ Name = $Module.Name; MinimumVersion = $Module.MinimumVersion; Status = 'Loaded (mock)'; NeedsImport = $false; NeedsInstall = $false }
+        }
+    }
+    $WorkerModules = @(Invoke-PermissionAuditBackground -Operation CheckModules -Parameters @{
+        Modules = @(Get-PermissionAuditModuleRequirements -Services @('Teams permissions'))
+    })
+    Assert-True ($WorkerModules.Count -eq 1 -and $WorkerModules[0].Status -eq 'Loaded (mock)') 'Module status must be returned from the same background runspace used for collection.'
     $WorkerResult = Invoke-PermissionAuditBackground -Parameters @{ Context = $Context }
     Assert-True ($WorkerResult.ThreadId -ne [System.Threading.Thread]::CurrentThread.ManagedThreadId -and
         $WorkerResult.RunCount -eq 1 -and $Script:PermissionAuditStatus.Text -eq 'Waiting for a mocked service sign-in...') 'Audit collection must run on a separate thread and marshal progress back to the UI.'
@@ -812,6 +942,7 @@ try
     Assert-True ($Script:PermissionAuditDiagnostics.Connection.TenantId -eq $TenantId -and -not $Script:CaptureReportApi -and -not $Script:MainForm.UseWaitCursor) 'The GUI must retain the verified connection and release its operation lock after completion.'
     Assert-True ($Script:GuiTimerTicked -and $ConnectionGroup.Enabled -and -not $Script:MainForm.TopMost) 'The GUI must keep processing window events during a blocking service call and restore connection controls without hiding sign-in windows behind an always-on-top form.'
     . ([scriptblock]::Create($Definitions['Get-PermissionAuditData']))
+    . ([scriptblock]::Create($Definitions['Get-PermissionAuditModuleStatus']))
 }
 finally
 {

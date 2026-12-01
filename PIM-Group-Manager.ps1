@@ -141,6 +141,7 @@
  
     CHANGELOG
     1.6 - Added Azure IAM, Purview role, and Intune inventory exports; refreshed audit results.
+          Added selected-service module checks and consent-based installation/loading.
     1.5 - Added Intune, Cloud PC, Fabric, DevOps, and Purview collection audits.
     1.4 - Added read-only service collectors, group paths, and explicit coverage.
     1.3 - Updated the GUI styling and resizing, and cleared stale bulk previews.
@@ -237,6 +238,8 @@ PERMISSION AUDIT
 - Confirm beta/preview API use before starting: PIM inventory, Defender, Cloud PC, DevOps Graph, Purview metadata policies and Power Platform RBAC include beta/preview APIs.
 
 - Additional Graph consent is requested only for this audit, including Intune/Cloud PC read scopes. Azure resource RBAC needs Az.Accounts and Az.Resources; Power Platform/DevOps/Purview governance need Az.Accounts; Purview compliance/Exchange need ExchangeOnlineManagement 3.2.0 or later; Fabric needs MicrosoftPowerBIMgmt.Profile and MicrosoftPowerBIMgmt.Workspaces; SharePoint needs Microsoft.Online.SharePoint.PowerShell.
+
+- Run Selected Queries checks required modules in the audit runspace for the selected services. If installation or loading is needed, review the module list and approve or cancel. Approved missing modules are installed from PSGallery for CurrentUser, then loaded in the audit runspace. Existing suitable versions are not updated. Installation needs internet access and may require repository/NuGet confirmation in the PowerShell host. No repository trust, execution policy or administrator rights are changed. ImportExcel remains optional and is not installed by this check.
 
 - All services start unchecked. Select SharePoint, DevOps or Purview governance to show its URL field; separate multiple endpoints with semicolons. Services appear in three equal columns that expand with the window, with Teams/Fabric Scope collectors (no URL input) and SharePoint/DevOps/Purview URL collectors in the third column. Scroll horizontally if the window is too narrow. Bold Scope/URL labels are explained in the legend. Entra role-assignability is not required for every service security-group role.
 
@@ -3862,6 +3865,117 @@ function Get-PermissionAuditPowerPlatformRows
 # MARK: Permission Audit Workflow and Export
 # ==================================================
 
+function Get-PermissionAuditModuleRequirements
+{
+    param([string[]]$Services)
+
+    $Names = @('Microsoft.Graph.Authentication')
+    foreach ($Service in $Services)
+    {
+        $Names += switch ($Service)
+        {
+            'Azure resource RBAC' { 'Az.Accounts'; 'Az.Resources' }
+            'Power Platform permissions' { 'Az.Accounts' }
+            'Azure DevOps permissions' { 'Az.Accounts' }
+            'Purview Data Map / catalog roles' { 'Az.Accounts' }
+            'Microsoft Purview compliance RBAC' { 'ExchangeOnlineManagement' }
+            'Exchange Online RBAC' { 'ExchangeOnlineManagement' }
+            'Fabric / Power BI workspace roles' { 'MicrosoftPowerBIMgmt.Profile'; 'MicrosoftPowerBIMgmt.Workspaces' }
+            'SharePoint site permissions' { 'Microsoft.Online.SharePoint.PowerShell' }
+        }
+    }
+    foreach ($Name in $Names | Select-Object -Unique)
+    {
+        [pscustomobject]@{
+            Name = $Name
+            MinimumVersion = if ($Name -eq 'ExchangeOnlineManagement') { [version]'3.2.0' } else { [version]'0.0' }
+        }
+    }
+}
+
+function Get-PermissionAuditModuleStatus
+{
+    param([object[]]$Modules)
+
+    foreach ($Module in $Modules)
+    {
+        $Loaded = Get-Module -Name $Module.Name -ErrorAction Stop |
+            Where-Object { $_.Version -ge $Module.MinimumVersion } | Sort-Object Version -Descending | Select-Object -First 1
+        $Installed = Get-Module -ListAvailable -Name $Module.Name -ErrorAction Stop |
+            Where-Object { $_.Version -ge $Module.MinimumVersion } | Sort-Object Version -Descending | Select-Object -First 1
+        $Status = if ($Loaded) { "Loaded ($($Loaded.Version))" }
+            elseif ($Installed) { "Installed ($($Installed.Version)); load required" }
+            else { 'Missing or below minimum version; install and load required' }
+        [pscustomobject]@{
+            Name = $Module.Name
+            MinimumVersion = $Module.MinimumVersion
+            Status = $Status
+            NeedsInstall = -not ($Loaded -or $Installed)
+            NeedsImport = -not [bool]$Loaded
+        }
+    }
+}
+
+function Confirm-PermissionAuditModuleSetup
+{
+    param([object[]]$Modules)
+
+    $Lines = foreach ($Module in $Modules)
+    {
+        $Minimum = if ($Module.MinimumVersion -gt [version]'0.0') { " >= $($Module.MinimumVersion)" } else { '' }
+        "$($Module.Name)$Minimum : $($Module.Status)"
+    }
+    $Prompt = "Selected-service modules (audit runspace):`r`n`r`n$($Lines -join "`r`n")`r`n`r`nInstall missing modules from PSGallery for CurrentUser and load required modules? Suitable installed versions will not be updated. Installation requires internet access; repository/NuGet prompts may appear in the PowerShell host. No repository trust or execution policy is changed. ImportExcel is optional and is not included.`r`n`r`nSelect No to cancel the audit without installing or loading modules."
+    return [System.Windows.Forms.MessageBox]::Show($Script:MainForm, $Prompt, 'Permission audit module prerequisites',
+        [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question,
+        [System.Windows.Forms.MessageBoxDefaultButton]::Button2) -eq [System.Windows.Forms.DialogResult]::Yes
+}
+
+function Initialize-PermissionAuditModules
+{
+    param([object[]]$Modules)
+
+    foreach ($Module in @(Get-PermissionAuditModuleStatus -Modules $Modules))
+    {
+        try
+        {
+            if ($Module.NeedsInstall)
+            {
+                if (-not (Get-Command Install-Module -ErrorAction SilentlyContinue))
+                {
+                    throw 'Install-Module is unavailable. Install PowerShellGet using your approved administrative process, then retry.'
+                }
+                Set-PermissionAuditProgress "Installing module: $($Module.Name)..."
+                Write-UiLog "Permission audit: installing approved module $($Module.Name) from PSGallery for CurrentUser."
+                $InstallParameters = @{
+                    Name = $Module.Name
+                    Repository = 'PSGallery'
+                    Scope = 'CurrentUser'
+                    ErrorAction = 'Stop'
+                }
+                if ($Module.MinimumVersion -gt [version]'0.0') { $InstallParameters.MinimumVersion = $Module.MinimumVersion }
+                Install-Module @InstallParameters | Out-Null
+            }
+            if ($Module.NeedsImport)
+            {
+                Set-PermissionAuditProgress "Loading module: $($Module.Name)..."
+                # Collector calls run later in this runspace, outside this function's scope.
+                Import-Module -Name $Module.Name -MinimumVersion $Module.MinimumVersion -Global -ErrorAction Stop
+            }
+            $Verified = @(Get-PermissionAuditModuleStatus -Modules @($Module))
+            if ($Verified.Count -ne 1 -or $Verified[0].NeedsImport)
+            {
+                throw 'A suitable module version was not loaded. Review any installation prompts or restart the dedicated PowerShell host if an older module is already in use.'
+            }
+            Write-UiLog "Permission audit module $($Module.Name): $($Verified[0].Status)."
+        }
+        catch
+        {
+            throw "Could not prepare module $($Module.Name): $($_.Exception.Message)"
+        }
+    }
+}
+
 function Set-PermissionAuditProgress
 {
     param([string]$Message)
@@ -3935,7 +4049,8 @@ function Receive-PermissionAuditMessages
 
 function Invoke-PermissionAuditBackground
 {
-    param([hashtable]$Parameters)
+    param([hashtable]$Parameters,
+        [ValidateSet('Collect', 'CheckModules', 'PrepareModules')][string]$Operation = 'Collect')
 
     if (-not $Script:PermissionAuditRunspace)
     {
@@ -3968,12 +4083,20 @@ function Invoke-PermissionAuditBackground
     {
         $Pipeline.Runspace = $Script:PermissionAuditRunspace
         [void]$Pipeline.AddScript({
-            param($Parameters, $Messages)
+            param($Parameters, $Messages, $Operation)
             $ErrorActionPreference = 'Stop'
             $Script:PermissionAuditMessages = $Messages
-            try { Get-PermissionAuditData @Parameters }
+            try
+            {
+                switch ($Operation)
+                {
+                    'CheckModules' { Get-PermissionAuditModuleStatus @Parameters }
+                    'PrepareModules' { Initialize-PermissionAuditModules @Parameters }
+                    'Collect' { Get-PermissionAuditData @Parameters }
+                }
+            }
             finally { $Script:PermissionAuditMessages = $null; $Script:PermissionAuditLogContext = $null }
-        }.ToString()).AddArgument($Parameters).AddArgument($Messages)
+        }.ToString()).AddArgument($Parameters).AddArgument($Messages).AddArgument($Operation)
         $Pending = $Pipeline.BeginInvoke()
         while (-not $Pending.IsCompleted)
         {
@@ -4171,6 +4294,20 @@ function Invoke-CrossServicePermissionAudit
         $ConnectionGroup.Enabled = $false
         $Script:MainForm.UseWaitCursor = $true
         $Script:MainForm.TopMost = $false
+        $Modules = @(Get-PermissionAuditModuleRequirements -Services $Services)
+        Set-PermissionAuditProgress 'Checking selected-service modules...'
+        $ModuleStatus = @(Invoke-PermissionAuditBackground -Operation CheckModules -Parameters @{ Modules = $Modules })
+        foreach ($Module in $ModuleStatus) { Write-UiLog "Permission audit module $($Module.Name): $($Module.Status)." }
+        if (@($ModuleStatus | Where-Object { $_.NeedsImport }).Count -gt 0)
+        {
+            if (-not (Confirm-PermissionAuditModuleSetup -Modules $ModuleStatus))
+            {
+                Set-PermissionAuditProgress 'Audit cancelled: module installation/loading was not approved.'
+                Write-UiLog $Script:PermissionAuditStatus.Text
+                return
+            }
+            Invoke-PermissionAuditBackground -Operation PrepareModules -Parameters @{ Modules = $Modules } | Out-Null
+        }
         $Script:PermissionAuditLiveRows = [System.Collections.Generic.List[object]]::new()
         Update-PermissionAuditLiveGrid
         Write-UiLog "Permission audit selected services: $($Services -join '; ')."
