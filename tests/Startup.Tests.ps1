@@ -28,6 +28,7 @@ $WindowEvents = @($Ast.FindAll({
     param($Node)
     $Node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
     $Node.Member.Value -in @('Add_Click', 'Add_Shown', 'Add_FormClosing', 'Add_FormClosed') -and
+    ($Node.Member.Value -ne 'Add_Shown' -or $Node.Expression.Extent.Text -eq '$Script:MainForm') -and
     ($Node.Extent.StartOffset -lt $FunctionsStart -or $Node.Extent.EndOffset -gt $FunctionsEnd)
 }, $true))
 Assert-True ($EventsStart -gt $FunctionsEnd -and $EventsEnd -gt $EventsStart -and
@@ -148,7 +149,8 @@ Assert-True (-not $EventArgs.Cancel) 'Closing while idle must remain allowed.'
 
 $ShownCall = $Ast.Find({
     param($Node)
-    $Node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $Node.Member.Value -eq 'Add_Shown'
+    $Node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+    $Node.Member.Value -eq 'Add_Shown' -and $Node.Expression.Extent.Text -eq '$Script:MainForm'
 }, $true)
 $ShownHandler = [scriptblock]::Create($ShownCall.Arguments[0].ScriptBlock.Extent.Text.TrimStart('{').TrimEnd('}'))
 $Script:StartupEvents = @()

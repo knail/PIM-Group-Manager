@@ -100,7 +100,7 @@
 .NOTES
     Script Name : PIM-Group-Manager.ps1
     Author      : Keith Nail (KNail)
-    Version     : 1.9
+    Version     : 2.0.0
     Modified    : 2026-12-02
     Purpose     : Create Entra groups and configure PIM Member settings.
     Repository  : https://github.com/knail/PIM-Group-Manager
@@ -152,6 +152,10 @@
     service-side auditing.
  
     VERSION
+    2.0.0 - Marks the dark-mode release and improves the active-assignment warning panel.
+    1.9.3 - Refined dark-mode group and table outlines and selected-tab accent.
+    1.9.2 - Softened dark-mode borders while preserving light-mode styling.
+    1.9.1 - Refined dark mode, fixed bulk-create layout, and refreshed screenshots.
     1.9 - Added an optional dark appearance for application windows.
     1.8 - Refreshed button contrast, preserved export details, and updated review guidance.
     1.7 - Added selected-service module setup checks and clearer source section hierarchy.
@@ -161,6 +165,17 @@
     1.3 - Refreshed GUI layout and bulk import feedback.
  
     CHANGELOG
+    2.0.0 - Marks the dark-mode release; keeps the active-assignment warning tint
+            consistent in dark mode, improves heading text and border spacing,
+            restores inherited control colors when returning to light mode, and
+            uses muted dark styling for disabled buttons.
+    1.9.3 - Added subtle dark-mode group and table outlines, blue grid
+            selections, and a cyan selected-tab accent without changing light mode.
+    1.9.2 - Reduced dark-mode button and tab-frame outlines while retaining
+            readable text, focus indicators, and the original light appearance.
+    1.9.1 - Refined dark mode with neutral charcoal and gray surfaces; kept the
+            bulk preview grid and create button visible when the window is resized;
+            updated the light and dark screenshots in the README.
     1.9 - Added a session-only dark mode with themed application controls and
           accessible contrast checks; Windows-owned dialogs retain system styling.
     1.8 - Updated button colors, retained principal and role scope export fields,
@@ -272,9 +287,9 @@ Add-Type -AssemblyName System.Drawing
 $Script:HelpContent = @'
 APPEARANCE
 
-- Select Dark mode in the header to change the application windows. Select Light mode to return to the original appearance. The choice lasts for this session only.
+- Select Dark mode in the header for neutral charcoal and gray application windows. Select Light mode to return to the original appearance. The choice lasts for this session only.
 
-- Disabled controls use light surfaces for readable Windows disabled text. Windows-owned dialogs, date pickers and window borders follow system styling.
+- Disabled buttons stay dark with muted text. Other disabled controls use light surfaces for readable Windows disabled text. Windows-owned dialogs, date pickers and window borders follow system styling.
 
 PREREQUISITES
 
@@ -1109,6 +1124,7 @@ function Show-GraphConnectionDetails
         $TextBox.Dock = [System.Windows.Forms.DockStyle]::Fill
         $TextBox.ReadOnly = $true
         $TextBox.Text = $Details | ConvertTo-Json -Depth 5
+        $Dialog.Add_Shown({ $TextBox.Select(0, 0) }.GetNewClosure())
         if ($Script:DarkMode) { Set-UiTheme -Control $Dialog -Dark $true }
         [void]$Dialog.ShowDialog($Script:MainForm)
     }
@@ -5805,6 +5821,7 @@ function Show-RemoveMembers
                 $Details.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
                 $Details.Anchor = 'Top, Bottom, Left, Right'
                 $Details.Text = $Summary
+                $Review.Add_Shown({ $Details.Select(0, 0) }.GetNewClosure())
                 $Confirm = New-Object System.Windows.Forms.Button
                 $Confirm.Text = 'Remove selected access'
                 $Confirm.Location = New-Object System.Drawing.Point(410, 415)
@@ -6392,6 +6409,7 @@ function Show-HelpWindow
     $HelpTextBox.BackColor = [System.Drawing.Color]::White
     $HelpTextBox.Text = $Script:HelpContent
     $HelpWindow.Controls.Add($HelpTextBox)
+    $HelpWindow.Add_Shown({ $HelpTextBox.Select(0, 0) }.GetNewClosure())
     if ($Script:DarkMode) { Set-UiTheme -Control $HelpWindow -Dark $true }
     $HelpWindow.Add_FormClosed({ $Script:HelpWindow = $null })
     $Script:HelpWindow = $HelpWindow
@@ -6563,11 +6581,17 @@ function Set-UiButtonStyle
  
     $PreviousHandler = $Button.PSObject.Properties['UiButtonStateHandler']
     if ($PreviousHandler) { $Button.Remove_EnabledChanged($PreviousHandler.Value) }
+    $PreviousPaintHandler = $Button.PSObject.Properties['UiButtonDisabledPaintHandler']
+    if ($PreviousPaintHandler)
+    {
+        $Button.Remove_Paint($PreviousPaintHandler.Value)
+        $Button.PSObject.Properties.Remove('UiButtonDisabledPaintHandler')
+    }
     $Button | Add-Member -NotePropertyName UiButtonPrimary -NotePropertyValue $Primary -Force
     $Button | Add-Member -NotePropertyName UiButtonAccent -NotePropertyValue $AccentColor -Force
     $Button.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $Button.UseVisualStyleBackColor = $false
-    $Button.FlatAppearance.BorderSize = 2
+    $Button.FlatAppearance.BorderSize = if ($Dark) { 1 } else { 2 }
     $StateHandler = [System.EventHandler]{
         param($Sender, $EventArgs)
         if ($Sender.Enabled)
@@ -6578,12 +6602,19 @@ function Set-UiButtonStyle
                     [System.Drawing.Color]::FromArgb(255, 190, 185)
                 } elseif ($AccentColor.ToArgb() -eq [System.Drawing.Color]::DarkGreen.ToArgb()) {
                     [System.Drawing.Color]::FromArgb(174, 230, 190)
-                } else { [System.Drawing.Color]::FromArgb(195, 220, 214) }
-                $Sender.BackColor = if ($Primary) { [System.Drawing.Color]::FromArgb(30, 94, 85) } else { [System.Drawing.Color]::FromArgb(48, 57, 67) }
+                } else { [System.Drawing.Color]::FromArgb(220, 220, 220) }
+                $DarkBorder = if ($Primary) {
+                    [System.Drawing.Color]::FromArgb(170, 205, 198)
+                } elseif ($AccentColor.ToArgb() -eq [System.Drawing.Color]::DarkRed.ToArgb()) {
+                    [System.Drawing.Color]::FromArgb(217, 152, 148)
+                } elseif ($AccentColor.ToArgb() -eq [System.Drawing.Color]::DarkGreen.ToArgb()) {
+                    [System.Drawing.Color]::FromArgb(160, 201, 170)
+                } else { [System.Drawing.Color]::FromArgb(154, 166, 172) }
+                $Sender.BackColor = if ($Primary) { [System.Drawing.Color]::FromArgb(30, 94, 85) } else { [System.Drawing.Color]::FromArgb(56, 56, 56) }
                 $Sender.ForeColor = if ($Primary) { [System.Drawing.Color]::White } else { $DarkAccent }
-                $Sender.FlatAppearance.BorderColor = $DarkAccent
-                $Sender.FlatAppearance.MouseOverBackColor = if ($Primary) { [System.Drawing.Color]::FromArgb(25, 82, 74) } else { [System.Drawing.Color]::FromArgb(59, 70, 81) }
-                $Sender.FlatAppearance.MouseDownBackColor = if ($Primary) { [System.Drawing.Color]::FromArgb(20, 70, 64) } else { [System.Drawing.Color]::FromArgb(71, 83, 95) }
+                $Sender.FlatAppearance.BorderColor = $DarkBorder
+                $Sender.FlatAppearance.MouseOverBackColor = if ($Primary) { [System.Drawing.Color]::FromArgb(25, 82, 74) } else { [System.Drawing.Color]::FromArgb(69, 69, 69) }
+                $Sender.FlatAppearance.MouseDownBackColor = if ($Primary) { [System.Drawing.Color]::FromArgb(20, 70, 64) } else { [System.Drawing.Color]::FromArgb(81, 81, 81) }
             }
             else
             {
@@ -6601,17 +6632,35 @@ function Set-UiButtonStyle
         }
         else
         {
-            $Sender.BackColor = [System.Drawing.Color]::FromArgb(227, 230, 234)
-            $Sender.ForeColor = [System.Drawing.Color]::FromArgb(107, 114, 128)
-            $Sender.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(196, 202, 210)
+            $Sender.BackColor = if ($Dark) { [System.Drawing.Color]::FromArgb(52, 52, 52) } else { [System.Drawing.Color]::FromArgb(227, 230, 234) }
+            $Sender.ForeColor = if ($Dark) { [System.Drawing.Color]::FromArgb(168, 168, 168) } else { [System.Drawing.Color]::FromArgb(107, 114, 128) }
+            $Sender.FlatAppearance.BorderColor = if ($Dark) { [System.Drawing.Color]::FromArgb(119, 119, 119) } else { [System.Drawing.Color]::FromArgb(196, 202, 210) }
             $Sender.FlatAppearance.MouseOverBackColor = $Sender.BackColor
             $Sender.FlatAppearance.MouseDownBackColor = $Sender.BackColor
             $Sender.Cursor = [System.Windows.Forms.Cursors]::Default
         }
     }.GetNewClosure()
+    if ($Dark)
+    {
+        # Windows otherwise paints disabled button text using system colors.
+        $PaintHandler = [System.Windows.Forms.PaintEventHandler]{
+            param($Sender, $EventArgs)
+            if ($Sender.Enabled -or $Sender.Width -lt 2 -or $Sender.Height -lt 2) { return }
+            $EventArgs.Graphics.Clear($Sender.BackColor)
+            $Pen = New-Object System.Drawing.Pen($Sender.FlatAppearance.BorderColor)
+            try { $EventArgs.Graphics.DrawRectangle($Pen, 0, 0, ($Sender.Width - 1), ($Sender.Height - 1)) }
+            finally { $Pen.Dispose() }
+            [System.Windows.Forms.TextRenderer]::DrawText($EventArgs.Graphics, $Sender.Text, $Sender.Font,
+                $Sender.ClientRectangle, $Sender.ForeColor,
+                ([System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis))
+        }
+        $Button | Add-Member -NotePropertyName UiButtonDisabledPaintHandler -NotePropertyValue $PaintHandler -Force
+        $Button.Add_Paint($PaintHandler)
+    }
     $Button | Add-Member -NotePropertyName UiButtonStateHandler -NotePropertyValue $StateHandler -Force
     $Button.Add_EnabledChanged($StateHandler)
     $StateHandler.Invoke($Button, [System.EventArgs]::Empty)
+    $Button.Invalidate()
 }
 
 
@@ -6627,7 +6676,7 @@ function Set-UiStatusColor
             [System.Drawing.Color]::FromArgb(255, 211, 146)
         } elseif ($Color.ToArgb() -eq [System.Drawing.Color]::DarkGreen.ToArgb()) {
             [System.Drawing.Color]::FromArgb(174, 230, 190)
-        } else { [System.Drawing.Color]::FromArgb(238, 242, 247) }
+        } else { [System.Drawing.Color]::FromArgb(238, 238, 238) }
         if ($Control.PSObject.Properties['UiDarkEnabledHandler'])
         {
             $Control.UiDarkForeColor = $DarkColor
@@ -6643,10 +6692,28 @@ function Update-UiTabBackground
 {
     param([System.Windows.Forms.TabControl]$TabControl, [System.Windows.Forms.Panel]$Panel, [bool]$Dark)
 
+    $BorderPanels = if ($TabControl.PSObject.Properties['UiDarkBorderPanels']) { @($TabControl.UiDarkBorderPanels) } else { @() }
     if (-not $Dark -or $TabControl.Width -le 0 -or $TabControl.Height -le 0)
     {
         $Panel.Visible = $false
+        foreach ($BorderPanel in $BorderPanels) { $BorderPanel.Visible = $false }
         return
+    }
+
+    if ($BorderPanels.Count -eq 3)
+    {
+        $PageBounds = $TabControl.DisplayRectangle
+        $BorderPanels[0].SetBounds($TabControl.Left, $TabControl.Top + $PageBounds.Top,
+            $PageBounds.Left, $PageBounds.Height)
+        $BorderPanels[1].SetBounds($TabControl.Left + $PageBounds.Right, $TabControl.Top + $PageBounds.Top,
+            [Math]::Max(0, $TabControl.ClientSize.Width - $PageBounds.Right), $PageBounds.Height)
+        $BorderPanels[2].SetBounds($TabControl.Left, $TabControl.Top + $PageBounds.Bottom,
+            $TabControl.ClientSize.Width, [Math]::Max(0, $TabControl.ClientSize.Height - $PageBounds.Bottom))
+        foreach ($BorderPanel in $BorderPanels)
+        {
+            $BorderPanel.BringToFront()
+            $BorderPanel.Visible = $true
+        }
     }
 
     $Right = 0
@@ -6677,26 +6744,46 @@ function Update-UiTabBackground
 
 function Set-UiTheme
 {
-    param([System.Windows.Forms.Control]$Control, [bool]$Dark)
+    param([System.Windows.Forms.Control]$Control, [bool]$Dark, [bool]$Capture = $true)
 
     if ($Control -is [System.Windows.Forms.DateTimePicker]) { return }
+    if ($Dark -and $Capture)
+    {
+        # Capture inherited colors before any parent control is recolored.
+        $PendingControls = [System.Collections.Generic.Queue[System.Windows.Forms.Control]]::new()
+        $PendingControls.Enqueue($Control)
+        while ($PendingControls.Count -gt 0)
+        {
+            $Current = $PendingControls.Dequeue()
+            if ($Current -is [System.Windows.Forms.DateTimePicker]) { continue }
+            $State = @{
+                BackColor = $Current.BackColor
+                ForeColor = $Current.ForeColor
+            }
+            if ($Current -is [System.Windows.Forms.DataGridView])
+            {
+                $State.BackgroundColor = $Current.BackgroundColor
+                $State.GridColor = $Current.GridColor
+                $State.EnableHeadersVisualStyles = $Current.EnableHeadersVisualStyles
+                $State.ColumnHeadersBorderStyle = $Current.ColumnHeadersBorderStyle
+                $State.HeaderBorders = @(
+                    $Current.AdvancedColumnHeadersBorderStyle.Left
+                    $Current.AdvancedColumnHeadersBorderStyle.Right
+                    $Current.AdvancedColumnHeadersBorderStyle.Top
+                    $Current.AdvancedColumnHeadersBorderStyle.Bottom
+                )
+                $State.DefaultCellStyle = $Current.DefaultCellStyle.Clone()
+                $State.AlternatingRowsDefaultCellStyle = $Current.AlternatingRowsDefaultCellStyle.Clone()
+                $State.ColumnHeadersDefaultCellStyle = $Current.ColumnHeadersDefaultCellStyle.Clone()
+            }
+            if ($Current -is [System.Windows.Forms.CheckBox]) { $State.UseVisualStyleBackColor = $Current.UseVisualStyleBackColor }
+            $Current | Add-Member -NotePropertyName UiLightTheme -NotePropertyValue $State -Force
+            foreach ($Child in $Current.Controls) { $PendingControls.Enqueue($Child) }
+        }
+    }
     if ($Dark)
     {
-        $State = @{
-            BackColor = $Control.BackColor
-            ForeColor = $Control.ForeColor
-        }
-        if ($Control -is [System.Windows.Forms.DataGridView])
-        {
-            $State.BackgroundColor = $Control.BackgroundColor
-            $State.GridColor = $Control.GridColor
-            $State.EnableHeadersVisualStyles = $Control.EnableHeadersVisualStyles
-            $State.DefaultCellStyle = $Control.DefaultCellStyle.Clone()
-            $State.AlternatingRowsDefaultCellStyle = $Control.AlternatingRowsDefaultCellStyle.Clone()
-            $State.ColumnHeadersDefaultCellStyle = $Control.ColumnHeadersDefaultCellStyle.Clone()
-        }
-        if ($Control -is [System.Windows.Forms.CheckBox]) { $State.UseVisualStyleBackColor = $Control.UseVisualStyleBackColor }
-        $Control | Add-Member -NotePropertyName UiLightTheme -NotePropertyValue $State -Force
+        $State = $Control.UiLightTheme
         if ($Control -is [System.Windows.Forms.Button] -and $Control.PSObject.Properties['UiButtonPrimary'])
         {
             Set-UiButtonStyle -Button $Control -Primary $Control.UiButtonPrimary -AccentColor $Control.UiButtonAccent -Dark $true
@@ -6705,10 +6792,10 @@ function Set-UiTheme
         {
             $Control.BackColor = if ($Control -is [System.Windows.Forms.TextBoxBase] -or
                 $Control -is [System.Windows.Forms.ComboBox] -or $Control -is [System.Windows.Forms.NumericUpDown]) {
-                [System.Drawing.Color]::FromArgb(45, 52, 63)
+                [System.Drawing.Color]::FromArgb(60, 60, 60)
             } elseif ($State.BackColor.ToArgb() -eq [System.Drawing.Color]::FromArgb(255, 242, 242).ToArgb()) {
                 [System.Drawing.Color]::FromArgb(74, 40, 43)
-            } else { [System.Drawing.Color]::FromArgb(30, 36, 45) }
+            } else { [System.Drawing.Color]::FromArgb(32, 32, 32) }
             Set-UiStatusColor -Control $Control -Color $State.ForeColor
             if ($Control -is [System.Windows.Forms.Label] -or $Control -is [System.Windows.Forms.CheckBox] -or
                 $Control -is [System.Windows.Forms.GroupBox] -or $Control -is [System.Windows.Forms.TextBoxBase] -or
@@ -6737,23 +6824,47 @@ function Set-UiTheme
         }
         if ($Control -is [System.Windows.Forms.DataGridView])
         {
-            $Control.BackgroundColor = [System.Drawing.Color]::FromArgb(30, 36, 45)
-            $Control.GridColor = [System.Drawing.Color]::FromArgb(104, 119, 136)
+            $Control.BackgroundColor = [System.Drawing.Color]::FromArgb(32, 32, 32)
+            $Control.GridColor = [System.Drawing.Color]::FromArgb(74, 74, 74)
             $Control.EnableHeadersVisualStyles = $false
+            $Control.ColumnHeadersBorderStyle = [System.Windows.Forms.DataGridViewHeaderBorderStyle]::Single
             foreach ($Style in @($Control.DefaultCellStyle, $Control.AlternatingRowsDefaultCellStyle, $Control.ColumnHeadersDefaultCellStyle))
             {
-                $Style.BackColor = [System.Drawing.Color]::FromArgb(37, 44, 54)
-                $Style.ForeColor = [System.Drawing.Color]::FromArgb(238, 242, 247)
-                $Style.SelectionBackColor = [System.Drawing.Color]::FromArgb(38, 77, 117)
+                $Style.BackColor = [System.Drawing.Color]::FromArgb(41, 41, 41)
+                $Style.ForeColor = [System.Drawing.Color]::FromArgb(238, 238, 238)
+                $Style.SelectionBackColor = [System.Drawing.Color]::FromArgb(48, 75, 130)
                 $Style.SelectionForeColor = [System.Drawing.Color]::White
             }
-            $Control.AlternatingRowsDefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(46, 54, 65)
-            $Control.ColumnHeadersDefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(54, 65, 78)
+            $Control.AlternatingRowsDefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(50, 50, 50)
+            $Control.ColumnHeadersDefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(41, 41, 41)
+        }
+        if ($Control -is [System.Windows.Forms.GroupBox] -and -not $Control.PSObject.Properties['UiDarkPaintHandler'])
+        {
+            $PaintHandler = [System.Windows.Forms.PaintEventHandler]{
+                param($Sender, $EventArgs)
+                if ($Sender.Width -lt 2 -or $Sender.Height -lt 2) { return }
+                $EventArgs.Graphics.Clear($Sender.BackColor)
+                $Top = [Math]::Min([int][Math]::Floor($Sender.Font.Height / 2), $Sender.Height - 2)
+                $Pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(112, 112, 112))
+                try { $EventArgs.Graphics.DrawRectangle($Pen, 0, $Top, ($Sender.Width - 1), ($Sender.Height - $Top - 2)) }
+                finally { $Pen.Dispose() }
+                [System.Windows.Forms.TextRenderer]::DrawText($EventArgs.Graphics, $Sender.Text, $Sender.Font,
+                    (New-Object System.Drawing.Point(8, 0)), $Sender.ForeColor, $Sender.BackColor)
+            }
+            $Control | Add-Member -NotePropertyName UiDarkPaintHandler -NotePropertyValue $PaintHandler -Force
+            $Control.Add_Paint($PaintHandler)
+            $Control.Invalidate()
         }
     }
     elseif ($Control.PSObject.Properties['UiLightTheme'])
     {
         $State = $Control.UiLightTheme
+        if ($Control.PSObject.Properties['UiDarkPaintHandler'])
+        {
+            $Control.Remove_Paint($Control.UiDarkPaintHandler)
+            $Control.PSObject.Properties.Remove('UiDarkPaintHandler')
+            $Control.Invalidate()
+        }
         if ($Control.PSObject.Properties['UiDarkEnabledHandler'])
         {
             $Control.Remove_EnabledChanged($Control.UiDarkEnabledHandler)
@@ -6771,12 +6882,20 @@ function Set-UiTheme
             $Control.BackgroundColor = $State.BackgroundColor
             $Control.GridColor = $State.GridColor
             $Control.EnableHeadersVisualStyles = $State.EnableHeadersVisualStyles
+            if ($State.ColumnHeadersBorderStyle -eq [System.Windows.Forms.DataGridViewHeaderBorderStyle]::Custom)
+            {
+                $Control.AdvancedColumnHeadersBorderStyle.Left = $State.HeaderBorders[0]
+                $Control.AdvancedColumnHeadersBorderStyle.Right = $State.HeaderBorders[1]
+                $Control.AdvancedColumnHeadersBorderStyle.Top = $State.HeaderBorders[2]
+                $Control.AdvancedColumnHeadersBorderStyle.Bottom = $State.HeaderBorders[3]
+            }
+            else { $Control.ColumnHeadersBorderStyle = $State.ColumnHeadersBorderStyle }
             $Control.DefaultCellStyle = $State.DefaultCellStyle
             $Control.AlternatingRowsDefaultCellStyle = $State.AlternatingRowsDefaultCellStyle
             $Control.ColumnHeadersDefaultCellStyle = $State.ColumnHeadersDefaultCellStyle
         }
     }
-    foreach ($Child in $Control.Controls) { Set-UiTheme -Control $Child -Dark $Dark }
+    foreach ($Child in $Control.Controls) { Set-UiTheme -Control $Child -Dark $Dark -Capture $false }
     if ($Control -is [System.Windows.Forms.TabControl]) { $Control.Invalidate() }
 }
  
@@ -6901,15 +7020,24 @@ $Script:TabControl.DrawMode = [System.Windows.Forms.TabDrawMode]::OwnerDrawFixed
 $Script:TabControl.Add_DrawItem({
     param($Sender, $EventArgs)
     $Selected = $EventArgs.Index -eq $Sender.SelectedIndex
-    $Background = if ($Selected) { [System.Drawing.Color]::FromArgb(36, 92, 176) }
-        elseif ($Script:DarkMode) { [System.Drawing.Color]::FromArgb(54, 65, 78) }
+    $Background = if ($Script:DarkMode -and $Selected) { [System.Drawing.Color]::FromArgb(48, 75, 130) }
+        elseif ($Script:DarkMode) { [System.Drawing.Color]::FromArgb(48, 48, 48) }
+        elseif ($Selected) { [System.Drawing.Color]::FromArgb(36, 92, 176) }
         else { [System.Drawing.Color]::FromArgb(231, 237, 246) }
     $Foreground = if ($Selected -or $Script:DarkMode) { [System.Drawing.Color]::White } else { [System.Drawing.Color]::FromArgb(37, 52, 74) }
     $Brush = New-Object System.Drawing.SolidBrush($Background)
     $Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
     try
     {
-        $EventArgs.Graphics.FillRectangle($Brush, $EventArgs.Bounds)
+        $PaintBounds = $EventArgs.Bounds
+        if ($Script:DarkMode) { $PaintBounds.Inflate(2, 2) }
+        $EventArgs.Graphics.FillRectangle($Brush, $PaintBounds)
+        if ($Script:DarkMode -and $Selected)
+        {
+            $AccentBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(94, 206, 214))
+            try { $EventArgs.Graphics.FillRectangle($AccentBrush, $EventArgs.Bounds.X, ($EventArgs.Bounds.Bottom - 2), $EventArgs.Bounds.Width, 2) }
+            finally { $AccentBrush.Dispose() }
+        }
         [System.Windows.Forms.TextRenderer]::DrawText($EventArgs.Graphics, $Sender.TabPages[$EventArgs.Index].Text,
             $Font, $EventArgs.Bounds, $Foreground,
             ([System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter))
@@ -6933,10 +7061,22 @@ $Script:TabControl.Add_SelectedIndexChanged({
 })
 $Script:MainForm.Controls.Add($Script:TabControl)
 $TabBackgroundPanel = New-Object System.Windows.Forms.Panel
-$TabBackgroundPanel.BackColor = [System.Drawing.Color]::FromArgb(30, 36, 45)
+$TabBackgroundPanel.BackColor = [System.Drawing.Color]::FromArgb(32, 32, 32)
 $TabBackgroundPanel.Visible = $false
 $Script:MainForm.Controls.Add($TabBackgroundPanel)
 $TabBackgroundPanel.BringToFront()
+$TabBorderPanels = @(
+    (New-Object System.Windows.Forms.Panel),
+    (New-Object System.Windows.Forms.Panel),
+    (New-Object System.Windows.Forms.Panel)
+)
+foreach ($TabBorderPanel in $TabBorderPanels)
+{
+    $TabBorderPanel.BackColor = [System.Drawing.Color]::FromArgb(32, 32, 32)
+    $TabBorderPanel.Visible = $false
+    $Script:MainForm.Controls.Add($TabBorderPanel)
+}
+$Script:TabControl | Add-Member -NotePropertyName UiDarkBorderPanels -NotePropertyValue $TabBorderPanels
 $Script:TabControl.Add_SizeChanged({
     Update-UiTabBackground -TabControl $Script:TabControl -Panel $TabBackgroundPanel -Dark $Script:DarkMode
 })
@@ -7067,11 +7207,12 @@ $ActivePolicySection.Location = New-Object System.Drawing.Point(456, 62)
 $ActivePolicySection.Size = New-Object System.Drawing.Size(462, 154)
 $Script:PimGroupBox.Controls.Add($ActivePolicySection)
 $ActivePolicyNote = Add-UiLabel -Parent $ActivePolicySection -Text 'permanent assignments allow always-active access' -X 145 -Y 0 -Width 305 -Height 18
-$ActivePolicyNote.Font = New-Object System.Drawing.Font($Script:MainForm.Font.FontFamily, ($Script:MainForm.Font.Size - 1), [System.Drawing.FontStyle]::Regular)
+$ActivePolicyNote.Font = $Script:MainForm.Font
+$ActivePolicyNote.AutoSize = $true
 $ActivePolicyNote.ForeColor = $Script:PimGroupBox.ForeColor
 $ActivePolicyBody = New-Object System.Windows.Forms.Panel
-$ActivePolicyBody.Location = New-Object System.Drawing.Point(6, 20)
-$ActivePolicyBody.Size = New-Object System.Drawing.Size(450, 128)
+$ActivePolicyBody.Location = New-Object System.Drawing.Point(6, 22)
+$ActivePolicyBody.Size = New-Object System.Drawing.Size(450, 126)
 $ActivePolicyBody.Anchor = 'Top, Bottom, Left, Right'
 $ActivePolicyBody.BackColor = [System.Drawing.Color]::FromArgb(255, 242, 242)
 $ActivePolicyBody.Font = $Script:MainForm.Font
@@ -7133,14 +7274,14 @@ $ImportBulkButton.Size = New-Object System.Drawing.Size(160, 32)
 $BulkTab.Controls.Add($ImportBulkButton)
 $Script:BulkPathBox = Add-UiTextBox -Parent $BulkTab -X 410 -Y 20 -Width 540
 $Script:BulkPathBox.ReadOnly = $true
-$Script:BulkPathBox.Anchor = 'Top, Left, Right'
+$Script:BulkPathBox.Anchor = 'Top, Left'
 $BulkHint = Add-UiLabel -Parent $BulkTab -Text 'Bulk rows are fully validated before any group is created. For PIM groups, the row can include optional EligibleMemberUPNs separated by semicolons.' -X 18 -Y 58 -Width 930 -Height 40
 $BulkHint.ForeColor = [System.Drawing.Color]::DimGray
-$BulkHint.Anchor = 'Top, Left, Right'
+$BulkHint.Anchor = 'Top, Left'
 $Script:BulkGrid = New-Object System.Windows.Forms.DataGridView
 $Script:BulkGrid.Location = New-Object System.Drawing.Point(18, 105)
 $Script:BulkGrid.Size = New-Object System.Drawing.Size(930, 425)
-$Script:BulkGrid.Anchor = 'Top, Bottom, Left, Right'
+$Script:BulkGrid.Anchor = 'Top, Left'
 $Script:BulkGrid.ReadOnly = $true
 $Script:BulkGrid.AllowUserToAddRows = $false
 $Script:BulkGrid.AllowUserToDeleteRows = $false
@@ -7160,9 +7301,25 @@ $Script:BulkCreateButton = New-Object System.Windows.Forms.Button
 $Script:BulkCreateButton.Text = 'Create all validated groups'
 $Script:BulkCreateButton.Location = New-Object System.Drawing.Point(730, 548)
 $Script:BulkCreateButton.Size = New-Object System.Drawing.Size(220, 36)
-$Script:BulkCreateButton.Anchor = 'Bottom, Right'
+$Script:BulkCreateButton.Anchor = 'Top, Left'
 $Script:BulkCreateButton.Enabled = $false
 $BulkTab.Controls.Add($Script:BulkCreateButton)
+$BulkLayoutHandler = {
+    param($Sender, $EventArgs)
+    $Sender.SuspendLayout()
+    try
+    {
+        $Script:BulkPathBox.Width = [Math]::Max(1, $Sender.ClientSize.Width - $Script:BulkPathBox.Left - 18)
+        $BulkHint.Width = [Math]::Max(1, $Sender.ClientSize.Width - $BulkHint.Left - 18)
+        $Script:BulkCreateButton.Left = [Math]::Max(18, $Sender.ClientSize.Width - $Script:BulkCreateButton.Width - 18)
+        $Script:BulkCreateButton.Top = [Math]::Max(105, $Sender.ClientSize.Height - $Script:BulkCreateButton.Height - 18)
+        $Script:BulkGrid.Width = [Math]::Max(1, $Sender.ClientSize.Width - $Script:BulkGrid.Left - 18)
+        $Script:BulkGrid.Height = [Math]::Max(1, $Script:BulkCreateButton.Top - $Script:BulkGrid.Top - 12)
+    }
+    finally { $Sender.ResumeLayout() }
+}
+$BulkTab.Add_SizeChanged($BulkLayoutHandler)
+& $BulkLayoutHandler $BulkTab ([System.EventArgs]::Empty)
  
 # ======================================================================
 # ^^^^^ Bulk Create Tab ^^^^^
@@ -7656,6 +7813,7 @@ $Script:LogBox.Add_CellDoubleClick({
         $TextBox.Dock = [System.Windows.Forms.DockStyle]::Fill
         $TextBox.ReadOnly = $true
         $TextBox.Text = "{0}  {1}`r`n{2}" -f $Row.Cells['Timestamp'].Value, $Row.Cells['Context'].Value, $Row.Cells['Message'].Value
+        $Dialog.Add_Shown({ $TextBox.Select(0, 0) }.GetNewClosure())
         if ($Script:DarkMode) { Set-UiTheme -Control $Dialog -Dark $true }
         [void]$Dialog.ShowDialog($Script:MainForm)
     }

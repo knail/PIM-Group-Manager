@@ -2,7 +2,7 @@
  
 **PIM Group Manager** is a PowerShell-based graphical tool for creating Microsoft Entra groups.
  
-**Version 1.9** adds an optional dark appearance while keeping light mode as the default.
+**Version 2.0.0** marks the dark-mode release and keeps light mode as the default.
 
 > **Before you begin:** This tool can change group membership and PIM policies. Test in a suitable tenant, review confirmations, and protect logs and exported reports. Audit results describe collected assignments, not a complete effective-access certification.
 
@@ -31,13 +31,34 @@ The **Assignments** tab groups **Query one group**, **Add eligible members**, an
  
 The window automatically adjusts to the available screen size. If all options cannot be displayed at once, scroll through the group configuration section. The activity log remains available at the bottom of the window.
 
-Larger, bold tabs highlight the selected tab in blue. Buttons use a contrasting teal/neutral palette, with red and green accents for member actions. Assignment results resize with the window; **Export results** remains in a separate footer, and the group-action sections scroll when needed.
+Larger, bold tabs highlight the selected tab in blue in light mode and muted blue in dark mode. Buttons use a contrasting teal/neutral palette, with red and green accents for member actions. Assignment results resize with the window; **Export results** remains in a separate footer, and the group-action sections scroll when needed.
 
-Select **Dark mode** in the header to theme the application windows, including unused space to the right of the tabs when room permits; select **Light mode** to restore the original appearance. The choice lasts only for the current session. Disabled controls use light surfaces to keep Windows-rendered disabled text readable. Windows-owned dialogs, date pickers and window borders follow system settings and may remain light.
+Select **Dark mode** in the header for neutral charcoal and gray application windows, muted panel and table outlines, and a subtle cyan selected-tab accent; select **Light mode** to restore the original appearance. The choice lasts only for the current session. Disabled buttons remain dark with muted text; other disabled controls use light surfaces where needed for Windows-rendered text. Windows-owned dialogs, date pickers and window borders follow system settings and may remain light.
 
 The separate **Permission audit** tab inventories cross-service permissions for **all PIM-managed groups**, including groups that are not role-assignable. It preserves the existing assignment reports and group-management actions.
 
 ## Changelog
+
+### 2.0.0 — 2026-12-02
+
+- Marks the dark-mode release, with light mode retained as the default.
+- Made the dark active-assignment warning tint consistent and clarified its heading.
+- Fixed restoration of inherited control colors when switching back to light mode.
+- Gave disabled dark-mode buttons muted, readable text without bright surfaces.
+- Prevented read-only dialog text from opening fully selected.
+
+### 1.9.3 — 2026-12-02
+
+- Refined dark-mode group outlines and table headers, and added a subtle selected-tab accent.
+
+### 1.9.2 — 2026-12-02
+
+- Reduced dark-mode button and tab-frame outlines while retaining the light appearance.
+
+### 1.9.1 — 2026-12-02
+
+- Refined dark mode with neutral charcoal and gray surfaces and updated light and dark screenshots.
+- Fixed bulk-create layout so the preview grid and create button remain visible when resizing.
 
 ### 1.9 — 2026-12-02
 
@@ -113,7 +134,7 @@ Function names use PowerShell-approved verbs. The group-type selection handler i
 
 ## GUI examples
 
-These screenshots illustrate the layout; button colors and labels may differ from the current version.
+These screenshots show the disconnected application with example file paths. Expand each dark-mode example to compare appearances.
 
 ### Create one group
 
@@ -121,11 +142,25 @@ Configure group properties, PIM policy settings, and optional eligible members.
 
 ![Create one group tab with Eligible Assignments and Active Assignments settings](screenshots/create-one-group.png)
 
+<details>
+<summary>Dark mode</summary>
+
+![Create one group tab in dark mode](screenshots/create-one-group-dark.png)
+
+</details>
+
 ### Bulk create
 
 Import a CSV or XLSX file to create multiple groups.
 
 ![Bulk create tab with CSV and XLSX template and import options](screenshots/Bulk_Create.png)
+
+<details>
+<summary>Dark mode</summary>
+
+![Bulk create tab in dark mode](screenshots/bulk-create-dark.png)
+
+</details>
 
 ### Assignments
 
@@ -133,11 +168,25 @@ Query a group, add or remove members, scan all groups, and export report results
 
 ![Assignments tab with single-group actions, all-group reports, and export results](screenshots/assignments.png)
 
+<details>
+<summary>Dark mode</summary>
+
+![Assignments tab in dark mode](screenshots/assignments-dark.png)
+
+</details>
+
 ### Permission audit
 
 Select services and query cross-service permissions for PIM-managed groups.
 
 ![Permission audit tab with service selections and audit results](screenshots/Permission-audit.png)
+
+<details>
+<summary>Dark mode</summary>
+
+![Permission audit tab in dark mode](screenshots/permission-audit-dark.png)
+
+</details>
  
 ---
  
