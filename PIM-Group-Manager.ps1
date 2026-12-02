@@ -27,12 +27,17 @@
     member UPNs per row. Bulk input is validated before group creation.
     A selectable audit log records actions, results, errors, account, and tenant.
     Connection details and Graph API methods/URLs support troubleshooting.
-    Report exports include a connection snapshot and report-specific API trace.
+    Report exports include session-wide connection and API diagnostics.
+    Eligible scans combine PIM-managed group membership eligibility with
+    active and eligible directory roles assigned to role-assignable groups.
+    Permanent assignment scans discover all PIM-managed groups.
     The separate Permission Audit tab discovers all PIM-managed groups and
     inventories cross-service assignments with explicit coverage limitations.
-    When Purview compliance RBAC is selected, the Excel report also includes
+    Each selected service has its own Excel findings and coverage worksheet;
+    the PIM-Group-Assignments worksheet is the primary PIM-group access summary.
+    When Purview compliance roles are selected, the Excel report also includes
     a Purview Roles worksheet containing all returned role-group memberships.
-    Azure resource RBAC uses Az.Resources to inventory active assignments across
+    Azure resource roles use Az.Resources to inventory active assignments across
     all visible Azure tenants and subscriptions, including management-group/root
     scopes. Excel includes an Azure IAM
     Assignments worksheet; CSV diagnostics include the same inventory. The
@@ -95,8 +100,8 @@
 .NOTES
     Script Name : PIM-Group-Manager.ps1
     Author      : Keith Nail (KNail)
-    Version     : 1.7
-    Modified    : 2026-12-01
+    Version     : 1.9
+    Modified    : 2026-12-02
     Purpose     : Create Entra groups and configure PIM Member settings.
     Repository  : https://github.com/knail/PIM-Group-Manager
 
@@ -147,6 +152,8 @@
     service-side auditing.
  
     VERSION
+    1.9 - Added an optional dark appearance for application windows.
+    1.8 - Refreshed button contrast, preserved export details, and updated review guidance.
     1.7 - Added selected-service module setup checks and clearer source section hierarchy.
     1.6 - Added richer audit exports, live results, and responsive three-column selections.
     1.5 - Expanded service audits and added compact two-column selections.
@@ -154,6 +161,12 @@
     1.3 - Refreshed GUI layout and bulk import feedback.
  
     CHANGELOG
+    1.9 - Added a session-only dark mode with themed application controls and
+          accessible contrast checks; Windows-owned dialogs retain system styling.
+    1.8 - Updated button colors, retained principal and role scope export fields,
+          restored connection export fallback and function-block organization, and
+          refreshed public documentation and review guidance. Service labels and
+          messages use plain language without changing export identifiers.
     1.7 - Added selected-service module checks in the audit runspace, including
           ExchangeOnlineManagement minimum-version validation and explicit approval
           before installing missing modules from PSGallery for CurrentUser or loading
@@ -257,6 +270,12 @@ Add-Type -AssemblyName System.Drawing
 # ============================================================
 
 $Script:HelpContent = @'
+APPEARANCE
+
+- Select Dark mode in the header to change the application windows. Select Light mode to return to the original appearance. The choice lasts for this session only.
+
+- Disabled controls use light surfaces for readable Windows disabled text. Windows-owned dialogs, date pickers and window borders follow system styling.
+
 PREREQUISITES
 
 - Run in Windows PowerShell 5.1 with an internet connection.
@@ -277,27 +296,27 @@ PERMISSION AUDIT
 
 - Use the separate Permission Audit tab to discover ALL PIM-managed groups, including non-role-assignable groups, and select the services to inspect. This does not change existing assignment reports or group access.
 
-- Confirm beta/preview API use before starting: PIM inventory, Defender, Cloud PC, DevOps Graph, Purview metadata policies and Power Platform RBAC include beta/preview APIs.
+- Confirm beta/preview API use before starting: PIM inventory, Defender, Cloud PC, DevOps Graph, Purview metadata policies and Power Platform role assignments include beta/preview APIs.
 
-- Additional Graph consent is requested only for this audit, including Intune/Cloud PC read scopes. Azure resource RBAC needs Az.Accounts and Az.Resources; Power Platform/DevOps/Purview governance need Az.Accounts; Purview compliance/Exchange need ExchangeOnlineManagement 3.2.0 or later; Fabric needs MicrosoftPowerBIMgmt.Profile and MicrosoftPowerBIMgmt.Workspaces; SharePoint needs Microsoft.Online.SharePoint.PowerShell.
+- Additional Graph consent is requested only for this audit, including Intune/Cloud PC read scopes. Azure resource roles need Az.Accounts and Az.Resources; Power Platform/DevOps/Purview governance need Az.Accounts; Purview compliance/Exchange need ExchangeOnlineManagement 3.2.0 or later; Fabric needs MicrosoftPowerBIMgmt.Profile and MicrosoftPowerBIMgmt.Workspaces; SharePoint needs Microsoft.Online.SharePoint.PowerShell.
 
-- Run Selected Queries checks required modules in the audit runspace for the selected services. If installation or loading is needed, review the module list and approve or cancel. Approved missing modules are installed from PSGallery for CurrentUser, then loaded in the audit runspace. Existing suitable versions are not updated. Installation needs internet access and may require repository/NuGet confirmation in the PowerShell host. No repository trust, execution policy or administrator rights are changed. ImportExcel remains optional and is not installed by this check.
+- Run Selected Queries checks required modules in the audit runspace for the selected services. If installation is needed, review the module list and approve or cancel. Approved missing modules are installed from PSGallery for CurrentUser; suitable installed modules are loaded automatically. Existing suitable versions are not updated. Installation needs internet access and may require repository/NuGet confirmation in the PowerShell host. No repository trust, execution policy or administrator rights are changed. ImportExcel remains optional and is not installed by this check.
 
 - All services start unchecked. Select SharePoint, DevOps or Purview governance to show its URL field; separate multiple endpoints with semicolons. Services appear in three equal columns that expand with the window, with Teams/Fabric Scope collectors (no URL input) and SharePoint/DevOps/Purview URL collectors in the third column. Scroll horizontally if the window is too narrow. Bold Scope/URL labels are explained in the legend. Entra role-assignability is not required for every service security-group role.
 
-- The on-screen audit retains group IDs, service, roles, role groups, original scopes, states and current supported parent-group paths. The export has GroupName, Dashboard/Portal and RoleAssignment columns, with each role/access assignment on its own row and the group name repeated. Excel keeps coverage in a separate worksheet; Azure, Purview and Intune selections add their own inventory worksheets, which CSV retains in the diagnostics companion. A failed service/scope is Not audited, never no access.
-- Collection runs on a background STA runspace so the window can be moved or minimized during sign-in and service calls. Connection changes and closing are blocked until the audit finishes. Unchecked services are marked Not selected in Coverage; Exchange RBAC does not include Purview compliance role groups.
+- The on-screen audit shows a group, portal and role summary. Export for group IDs, service, roles, role groups, original scopes, states and supported parent-group paths. The primary PIM-Group-Assignments worksheet keeps GroupName, Dashboard/Portal and RoleAssignment, with each role/access assignment on its own row. Assignment queries use their own PIM Eligible Users, PIM Permanent Active Users, PIM One Group Eligible and Entra Group Roles worksheets for both standalone and shared exports. Every selected service also has its own worksheet with full collected findings and coverage, including failed or empty scans. Azure, Purview and Intune retain their additional inventory worksheets. CSV retains service findings and inventories in the diagnostics companion. A failed service/scope is Not audited, never no access.
+- Collection runs on a background STA runspace so the window can be moved or minimized during sign-in and service calls. Connection changes and closing are blocked until the audit finishes. Unchecked services are marked Not selected in Coverage; Exchange roles do not include Purview compliance role groups.
 - Azure sign-in disables the subscription picker for this process when supported. Azure IAM inventories active assignments across visible tenants and subscriptions, including management groups, resource groups and resources. PIM matching is limited to the Graph tenant; a display-name match without an object ID is unverified. Review coverage and identity-resolution gaps.
 
-- Coverage is bounded: this is not a complete per-user effective-access calculation. Azure deny assignments and eligibility schedules, Purview solution-specific grants/expiry, Exchange mailbox permissions, SharePoint direct/item permissions and sharing links, Teams user/channel access, Power Platform Dataverse/app/flow permissions, and Defender legacy workload RBAC are not collected. Review every Coverage row.
+- Coverage is bounded: this is not a complete per-user effective-access calculation. Azure deny assignments and eligibility schedules, Purview solution-specific grants/expiry, Exchange mailbox permissions, SharePoint direct/item permissions and sharing links, Teams user/channel access, Power Platform Dataverse/app/flow permissions, and Defender legacy workload roles are not collected. Review every Coverage row.
 
 - Additional connections are tenant-checked where the service exposes tenant identity. They remain open in this PowerShell process. Graph Disconnect closes Graph only; close the dedicated PowerShell process when finished.
 
-- Select the export location and file name above the audit log, then use Export Audit below the log selector after the scan. The default is C:\Scripts\yyyy-MM-dd_HHmm-PIM-Cross-Service-Permission-Audit with an XLSX extension when ImportExcel is available, otherwise CSV. Existing exports and CSV diagnostics require overwrite confirmation at export time. The assignments output starts with GroupName, Dashboard/Portal and RoleAssignment, one assignment per row. When Azure is selected, the Azure IAM Assignments column follows those columns and lists each assignment on a separate line using available scope names; full original details remain in the Azure inventory worksheet or CSV diagnostics. If a summary exceeds Excel's cell limit, export to CSV. ImportExcel uses Light21 and a separate Coverage worksheet; CSV includes the inventory and coverage in its diagnostics JSON companion.
+- Type or browse for the export location and file name above the audit log, then use Export | Append Audit below the log selector after any assignment query or permission audit. The default is C:\Scripts\yyyy-MM-dd_HHmm-PIM-Cross-Service-Permission-Audit with an XLSX extension when ImportExcel is available, otherwise CSV. For an existing XLSX workbook, Yes appends/updates the latest scan sheets while preserving other audit sheets; No replaces the workbook; Cancel leaves it unchanged. Append requires the same verified Graph tenant and a workbook not locked by Excel. Assignment-only append preserves the existing role-assignment summary. CSV and its diagnostics support confirmed replacement only. All-eligible, permanent, one-group eligible and Entra group-role scans have separate XLSX worksheets with scan times, or snapshots in the CSV diagnostics JSON. These are separate snapshots, not a simultaneous scan. Run each query to include it; assignment changes and Graph reconnect/disconnect clear the saved scans. The permanent worksheet includes direct or temporary members marked for verification and excludes permanent-eligible findings, which belong in the eligible worksheet.
 
 CONNECTION
 
-1. Review the audit log path at the bottom of the window. Browse to select a different location and .log file name.
+1. Review the audit log path at the bottom of the window. Type or browse to select a different location and .log file name; press Enter or leave the field to apply it.
 
 2. Click Connect / Login and sign in interactively. Grant/obtain admin consent for the requested Graph scopes.
 
@@ -309,7 +328,7 @@ AUDIT LOG
 
 - By default, the log is stored in the current user's Documents folder as yyyy-MM-dd_HHmm-PIM-Group-Manager.log. The path is chosen when the app starts; sessions launched during the same minute append to the same file, and each entry includes a session ID.
 
-- If the default file already exists, new entries are appended. When selecting an existing file with Browse, the GUI asks for confirmation first.
+- If the default file already exists, new entries are appended. When selecting an existing file by typing or Browse, the GUI asks for confirmation first.
 
 - Entries include UTC time, session ID, Windows and Graph accounts, tenant, group and PIM actions, outcomes, and errors.
 
@@ -327,7 +346,7 @@ CONNECTION AND API DIAGNOSTICS
 
 - The activity log displays local date/time, the selected tab or current audit service, and the message in separate columns. Select cells and press Ctrl+C to copy them, or double-click a row to select text from the full entry. The persistent audit log remains JSON lines. Graph diagnostics include HTTP methods, URLs, outcomes, and HTTP status when returned; request bodies, headers, and credentials are not included, and pagination tokens are redacted. URLs can still contain group names, object IDs, and UPNs.
 
-- Excel report exports include Connection and API requests worksheets (when requests were recorded). CSV exports include a companion -diagnostics.json file. Diagnostics are captured for the completed report, not the connection at export time.
+- Excel report exports include Connection and API requests worksheets with session-wide diagnostics from every executed section, including failed requests and earlier scans. Section, Caller and Service identify the source; account, tenant and captured connection scopes identify the context. Cross-service SDK reads are recorded as read operations, not as an interception of each SDK-internal HTTP request. CSV retains the same history in its -diagnostics.json companion. History covers this running session only and may include multiple tenants; filter by TenantId and timestamp. No request bodies, authentication headers or tokens are exported.
 
 - A completed HTTP request is not proof of completed PIM provisioning. Keep diagnostics private and use Entra audit logs to verify service-side results.
 
@@ -373,7 +392,11 @@ ASSIGNMENTS
 
 1. Connect to Graph, then open Assignments. In One group, enter its exact display name or object ID and select Query one group.
 
-2. In All groups (read-only), select Query all eligible to scan all role-assignable groups for current eligible members and owners. Select Scan permanent active to inspect active member assignments and direct members. Select Query Entra roles for active and eligible directory roles assigned directly to these groups.
+2. Query all eligible combines all PIM-managed groups with all role-assignable groups in the connected tenant, without a group-name filter. It shows current eligible members/owners and active/eligible directory roles assigned to groups, including groups not onboarded for PIM membership. Confirm beta discovery and any additional read consent. Scan permanent active continues to inspect permanent eligibility, active member assignments and direct members in PIM-managed groups. Permanent eligibility is not active membership. Query Entra roles remains a separate group-role report.
+
+- In the combined query, Access=group role identifies a role assignment to the group itself. Eligible member rows are repeated per group role, with RoleFinding distinguishing active roles from roles requiring activation. Owner eligibility is not linked as inherited directory-role access. StartUtc/EndUtc describe the row's membership or group-role schedule; RoleStartUtc/RoleEndUtc retain the separate role schedule. This is not a user-effective-access certification and does not include direct user directory-role eligibility or Azure role eligibility.
+
+- Every discovered group is queried directly for member/owner eligibility, even if it was absent from the beta PIM resource inventory. The activity log records returned, current member, current owner and future/expired counts for each group. Graph read failures stop the report instead of being treated as no eligibility. Delegated consent alone is not sufficient: the calling account must have the required group access or an active supported directory role (for role-assignable groups, Global Reader or Privileged Role Administrator, or equivalent permissions).
 
 3. Review the results and optionally export them to Excel or CSV. Excel is the default when ImportExcel is installed. Results contain directory information; protect the exported file.
 
@@ -381,7 +404,7 @@ ASSIGNMENTS
 
 - The Entra roles report requests RoleManagement.Read.Directory and RoleEligibilitySchedule.Read.Directory if needed. It shows active roles and returned eligible role schedules; future and expired eligibility are labeled separately. It does not evaluate user-effective access or Azure IAMC.
 
-- The all-groups eligible report omits principal ID and type. Query a group individually to see them.
+- The all-groups eligible grid hides principal ID and type to reduce clutter. Exports retain principal IDs, type, role IDs and scopes.
 
 - Enter the group name or ID in One group before selecting Add eligible members or Remove members. The popup shows that group as bold, non-editable text; close it to change groups in the main window. Query one group is read-only. Removal requires selecting categories and reviewing the resolved users and group before confirming.
 
@@ -432,14 +455,18 @@ $Script:RoleManagementWriteScope = 'RoleManagement.ReadWrite.Directory'
 $Script:ReportRows = @()
 $Script:ReportMode = $null
 $Script:ReportDiagnostics = $null
+$Script:AssignmentReportSnapshots = @{}
 $Script:CaptureReportApi = $false
 $Script:ReportApiRequests = $null
+$Script:SessionApiRequests = [System.Collections.Generic.List[object]]::new()
+$Script:SessionConnections = [System.Collections.Generic.List[object]]::new()
 $Script:PermissionAuditRows = @()
 $Script:PermissionAuditDiagnostics = $null
 $Script:PermissionAuditRunspace = $null
 $Script:PermissionAuditMessages = $null
 $Script:PermissionAuditLogContext = $null
 $Script:PermissionAuditScopeFont = $null
+$Script:DarkMode = $false
 $Script:PermissionAuditServiceBoxes = @()
 $Script:PermissionAuditServices = @(
     'Entra directory roles'
@@ -586,11 +613,27 @@ function Show-Message
 }
 
 
+function Get-PermissionAuditDisplayName
+{
+    param([string]$Service)
+    switch ($Service)
+    {
+        'Azure resource RBAC' { 'Azure resource roles' }
+        'Microsoft Intune RBAC' { 'Microsoft Intune roles' }
+        'Windows 365 / Cloud PC RBAC' { 'Windows 365 / Cloud PC roles' }
+        'Microsoft Purview compliance RBAC' { 'Microsoft Purview compliance roles' }
+        'Exchange Online RBAC' { 'Exchange Online roles' }
+        'Microsoft Defender RBAC' { 'Microsoft Defender roles' }
+        default { $Service }
+    }
+}
+
+
 function Add-UiLogEntry
 {
     param([datetime]$Timestamp, [string]$Context, [string]$Message)
     if (-not $Script:LogBox) { return }
-    $RowIndex = $Script:LogBox.Rows.Add($Timestamp.ToString('yyyy-MM-dd HH:mm:ss'), $Context, $Message)
+    $RowIndex = $Script:LogBox.Rows.Add($Timestamp.ToString('yyyy-MM-dd HH:mm:ss'), (Get-PermissionAuditDisplayName -Service $Context), $Message)
     if ($Script:LogBox.Visible -and $Script:LogBox.IsHandleCreated)
     {
         $Script:LogBox.FirstDisplayedScrollingRowIndex = $RowIndex
@@ -648,7 +691,7 @@ function Write-UiLog
         if ($Script:AuditStatusLabel)
         {
             $Script:AuditStatusLabel.Text = 'Audit log'
-            $Script:AuditStatusLabel.ForeColor = [System.Drawing.Color]::Black
+            Set-UiStatusColor -Control $Script:AuditStatusLabel -Color ([System.Drawing.Color]::Black)
         }
     }
     catch
@@ -657,7 +700,7 @@ function Write-UiLog
         if ($Script:AuditStatusLabel)
         {
             $Script:AuditStatusLabel.Text = 'LOG ERROR'
-            $Script:AuditStatusLabel.ForeColor = [System.Drawing.Color]::DarkRed
+            Set-UiStatusColor -Control $Script:AuditStatusLabel -Color ([System.Drawing.Color]::DarkRed)
         }
         Add-UiLogEntry -Timestamp (Get-Date) -Context 'Audit log' -Message $Script:AuditFailure
         if ($Required)
@@ -964,7 +1007,58 @@ function Get-GraphContext
         Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
     }
  
-    return Get-MgContext
+    $Context = Get-MgContext
+    if ($Context)
+    {
+        $Script:AuditAccount = $Context.Account
+        $Script:AuditTenant = $Context.TenantId
+        [void](Get-GraphConnectionDetails -Context $Context)
+    }
+    return $Context
+}
+
+function Get-DiagnosticContext
+{
+    $Stack = @(Get-PSCallStack | Where-Object {
+        $_.FunctionName -notin @('Get-DiagnosticContext', 'Get-GraphContext', 'Get-GraphConnectionDetails',
+            'Invoke-LoggedGraphRequest', 'Invoke-PimGraphRequest', 'Invoke-PermissionAuditRead',
+            'Add-PermissionAuditConnection', 'Add-SessionDiagnostic', 'Get-GraphCollection') -and
+        $_.FunctionName -ne '<ScriptBlock>'
+    })
+    $Caller = if ($Stack.Count -gt 0) { $Stack[0].FunctionName } else { 'Application' }
+    $Section = if ($Script:PermissionAuditLogContext -or $null -ne $Script:PermissionAuditMessages) { 'Permission Audit' }
+        elseif ($Stack.FunctionName -contains 'Invoke-AssignmentReport') { 'Assignments' }
+        elseif ($Stack.FunctionName -contains 'Invoke-BulkCreate') { 'Bulk Create' }
+        elseif ($Stack.FunctionName -contains 'Invoke-CreateGroupWorkflow') { 'Create One Group' }
+        elseif ($Stack.FunctionName -contains 'Show-AddEligibleMembers' -or $Stack.FunctionName -contains 'Show-RemoveMembers') { 'Assignments' }
+        elseif ($Caller -in @('Connect-ToGraph', 'Test-GraphConnection', 'Show-GraphConnectionDetails')) { 'Graph Connection' }
+        elseif ($Script:TabControl -and $Script:TabControl.SelectedTab) { $Script:TabControl.SelectedTab.Text }
+        else { 'Application' }
+    [pscustomobject]@{
+        Section = $Section
+        Caller = $Caller
+        Service = if ($Script:PermissionAuditLogContext) { $Script:PermissionAuditLogContext } else { 'Microsoft Graph' }
+    }
+}
+
+function Add-SessionDiagnostic
+{
+    param([ValidateSet('ApiRequest', 'Connection')][string]$Kind, [object]$Entry)
+    if ($null -ne $Script:PermissionAuditMessages)
+    {
+        $Script:PermissionAuditMessages.Enqueue([pscustomobject]@{ Kind = 'Diagnostic'; DiagnosticKind = $Kind; Entry = $Entry })
+        return
+    }
+    if ($Kind -eq 'ApiRequest')
+    {
+        if ($null -eq $Script:SessionApiRequests) { $Script:SessionApiRequests = [System.Collections.Generic.List[object]]::new() }
+        $Script:SessionApiRequests.Add($Entry)
+    }
+    else
+    {
+        if ($null -eq $Script:SessionConnections) { $Script:SessionConnections = [System.Collections.Generic.List[object]]::new() }
+        $Script:SessionConnections.Add($Entry)
+    }
 }
 
 
@@ -973,8 +1067,12 @@ function Get-GraphConnectionDetails
     param([Parameter(Mandatory = $true)]$Context)
 
     $Module = Get-Module -Name Microsoft.Graph.Authentication
-    return [pscustomobject][ordered]@{
+    $Origin = Get-DiagnosticContext
+    $Details = [pscustomobject][ordered]@{
         CapturedUtc = [datetime]::UtcNow.ToString('o')
+        Section = $Origin.Section
+        Caller = $Origin.Caller
+        Service = 'Microsoft Graph'
         Account = $Context.Account
         TenantId = $Context.TenantId
         AuthType = $Context.AuthType
@@ -986,6 +1084,8 @@ function Get-GraphConnectionDetails
         GraphAuthenticationVersion = [string]$Module.Version
         PowerShellVersion = $PSVersionTable.PSVersion.ToString()
     }
+    Add-SessionDiagnostic -Kind Connection -Entry $Details
+    return $Details
 }
 
 
@@ -1009,6 +1109,7 @@ function Show-GraphConnectionDetails
         $TextBox.Dock = [System.Windows.Forms.DockStyle]::Fill
         $TextBox.ReadOnly = $true
         $TextBox.Text = $Details | ConvertTo-Json -Depth 5
+        if ($Script:DarkMode) { Set-UiTheme -Control $Dialog -Dark $true }
         [void]$Dialog.ShowDialog($Script:MainForm)
     }
     finally { $Dialog.Dispose() }
@@ -1034,8 +1135,14 @@ function Invoke-LoggedGraphRequest
         [string]$StatusCodeVariable
     )
 
+    $Origin = Get-DiagnosticContext
     $Entry = [pscustomobject][ordered]@{
         TimestampUtc = [datetime]::UtcNow.ToString('o')
+        Section = $Origin.Section
+        Caller = $Origin.Caller
+        Service = $Origin.Service
+        Account = $Script:AuditAccount
+        TenantId = $Script:AuditTenant
         Method = $Method
         Uri = Get-GraphRequestLogUri -Uri $Uri
         HttpStatusCode = $null
@@ -1072,6 +1179,7 @@ function Invoke-LoggedGraphRequest
     {
         if ($StatusCodeVariable) { Set-Variable -Name $StatusCodeVariable -Value $StatusCode -Scope 1 }
         if ($Script:CaptureReportApi) { $Script:ReportApiRequests.Add($Entry) }
+        Add-SessionDiagnostic -Kind ApiRequest -Entry $Entry
         Write-UiLog -Message "Graph API result: $Method $($Entry.Uri); outcome: $($Entry.Outcome); HTTP status: $($Entry.HttpStatusCode)" -Required:($Method -ne 'GET')
     }
 }
@@ -1107,7 +1215,8 @@ function Test-GraphConnection
     $ScopeNote = if ($MissingScopes.Count -gt 0) { " Missing consented scopes: $($MissingScopes -join ', ')." } else { '' }
     if (-not (Test-ReportAssignmentScope -Context $Context)) { $ScopeNote += ' Permanent scan permission missing.' }
     $Script:ConnectionStatusLabel.Text = "Connected: $($Me.userPrincipalName) | Tenant: $($Context.TenantId)$ScopeNote"
-    $Script:ConnectionStatusLabel.ForeColor = if ($MissingScopes.Count -gt 0 -or -not (Test-ReportAssignmentScope -Context $Context)) { [System.Drawing.Color]::DarkOrange } else { [System.Drawing.Color]::DarkGreen }
+    $StatusColor = if ($MissingScopes.Count -gt 0 -or -not (Test-ReportAssignmentScope -Context $Context)) { [System.Drawing.Color]::DarkOrange } else { [System.Drawing.Color]::DarkGreen }
+    Set-UiStatusColor -Control $Script:ConnectionStatusLabel -Color $StatusColor
  
     if ($MissingScopes.Count -gt 0)
     {
@@ -1824,6 +1933,42 @@ function Get-ReportGroups
     }
 }
 
+function Get-AssignmentReportGroups
+{
+    param([ValidateSet('OneEligible', 'AllEligible', 'Permanent', 'EntraRoles')][string]$Mode, [string]$GroupNameOrId)
+    switch ($Mode)
+    {
+        'OneEligible' { Get-ExistingPimGroup -GroupNameOrId $GroupNameOrId -AllowNonRoleAssignable }
+        'EntraRoles' { Get-ReportGroups }
+        'AllEligible' {
+            $Groups = @{}
+            foreach ($Group in @(Get-PermissionAuditGroups))
+            {
+                $Groups[[string]$Group.id] = [pscustomobject]@{
+                    id = [string]$Group.id
+                    displayName = [string]$Group.displayName
+                    isAssignableToRole = $Group.isAssignableToRole -eq $true
+                    groupTypes = @($Group.groupTypes)
+                    PimManaged = $true
+                }
+            }
+            foreach ($Group in @(Get-ReportGroups))
+            {
+                if ($Groups.ContainsKey([string]$Group.id)) { continue }
+                $Groups[[string]$Group.id] = [pscustomobject]@{
+                    id = [string]$Group.id
+                    displayName = [string]$Group.displayName
+                    isAssignableToRole = $true
+                    groupTypes = @($Group.groupTypes)
+                    PimManaged = $false
+                }
+            }
+            $Groups.Values | Sort-Object displayName, id
+        }
+        default { Get-PermissionAuditGroups }
+    }
+}
+
 
 function Get-GroupReportInstances
 {
@@ -1839,6 +1984,17 @@ function Get-GroupReportInstances
 }
 
 
+function ConvertTo-ReportUtcDate
+{
+    param([AllowNull()]$Value)
+    if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) { return $null }
+    if ($Value -is [datetimeoffset]) { return $Value.ToUniversalTime() }
+    if ($Value -is [datetime]) { return ([datetimeoffset]$Value).ToUniversalTime() }
+    return [datetimeoffset]::Parse([string]$Value, [cultureinfo]::InvariantCulture,
+        [System.Globalization.DateTimeStyles]::AssumeUniversal).ToUniversalTime()
+}
+
+
 function Test-CurrentReportInstance
 {
     param([Parameter(Mandatory = $true)]$Instance, [Parameter(Mandatory = $true)][datetimeoffset]$Now)
@@ -1847,12 +2003,10 @@ function Test-CurrentReportInstance
     {
         throw 'Graph returned an assignment instance without its principal, access type, start, or end date.'
     }
-    if (-not [string]::IsNullOrWhiteSpace([string]$Instance.startDateTime) -and
-        [datetimeoffset]::Parse([string]$Instance.startDateTime) -gt $Now) { return $false }
-    if ($null -ne $Instance.endDateTime -and [string]$Instance.endDateTime -ne '')
-    {
-        return ([datetimeoffset]::Parse([string]$Instance.endDateTime) -gt $Now)
-    }
+    $StartDate = ConvertTo-ReportUtcDate -Value $Instance.startDateTime
+    $EndDate = ConvertTo-ReportUtcDate -Value $Instance.endDateTime
+    if ($null -ne $StartDate -and $StartDate -gt $Now) { return $false }
+    if ($null -ne $EndDate) { return $EndDate -gt $Now }
     return $true
 }
 
@@ -1860,6 +2014,8 @@ function Test-CurrentReportInstance
 function New-AssignmentReportRow
 {
     param($Group, [string]$Type, [string]$Access, [string]$PrincipalId, $Principal, $Start, $End)
+    $StartDate = ConvertTo-ReportUtcDate -Value $Start
+    $EndDate = ConvertTo-ReportUtcDate -Value $End
     [PSCustomObject][ordered]@{
         GroupName = [string]$Group.displayName
         GroupId = [string]$Group.id
@@ -1869,22 +2025,127 @@ function New-AssignmentReportRow
         UserPrincipalName = [string]$Principal.userPrincipalName
         PrincipalId = $PrincipalId
         PrincipalType = [string]$Principal.'@odata.type'
-        StartUtc = [string]$Start
-        EndUtc = [string]$End
+        StartUtc = if ($null -ne $StartDate) { $StartDate.ToString('o') } else { '' }
+        EndUtc = if ($null -ne $EndDate) { $EndDate.ToString('o') } else { '' }
+        RoleName = ''
+        RoleDefinitionId = ''
+        DirectoryScopeId = ''
+        AppScopeId = ''
+        AssignmentId = ''
+        RoleFinding = ''
+        RoleStartUtc = ''
+        RoleEndUtc = ''
+        Status = ''
+        ActivationType = ''
+        RoleDetails = ''
     }
 }
 
 
 function Get-EligibleReportRows
 {
-    param($Group, [datetimeoffset]$Now)
-    foreach ($Instance in @(Get-GroupReportInstances -GroupId $Group.id -Kind 'eligibilityScheduleInstances'))
+    param($Group, [datetimeoffset]$Now, [switch]$IncludeActive)
+    $Instances = @(Get-GroupReportInstances -GroupId $Group.id -Kind 'eligibilityScheduleInstances')
+    $ActivePrincipals = @{}
+    if ($IncludeActive)
+    {
+        foreach ($ActiveInstance in @(Get-GroupReportInstances -GroupId $Group.id -Kind 'assignmentScheduleInstances'))
+        {
+            if (-not (Test-CurrentReportInstance -Instance $ActiveInstance -Now $Now)) { continue }
+            if ($ActiveInstance.assignmentType -notin @('assigned', 'activated'))
+            {
+                throw "Unknown PIM assignment type '$($ActiveInstance.assignmentType)' for group $($Group.id); cannot determine current activation safely."
+            }
+            $Key = "$($ActiveInstance.principalId)|$($ActiveInstance.accessId)"
+            if (-not $ActivePrincipals.ContainsKey($Key) -or $ActiveInstance.assignmentType -eq 'activated')
+            {
+                $ActivePrincipals[$Key] = [string]$ActiveInstance.assignmentType
+            }
+        }
+        Write-UiLog "PIM current active assignments for '$($Group.displayName)' [$($Group.id)]: $($ActivePrincipals.Count) distinct principal/access pair(s); checked at $($Now.ToUniversalTime().ToString('o'))."
+    }
+    $MemberCount = 0
+    $OwnerCount = 0
+    $NonCurrentCount = 0
+    foreach ($Instance in $Instances)
     {
         if (Test-CurrentReportInstance -Instance $Instance -Now $Now)
         {
-            New-AssignmentReportRow -Group $Group -Type 'Eligible' -Access $Instance.accessId `
+            if ($Instance.accessId -eq 'member') { $MemberCount++ }
+            elseif ($Instance.accessId -eq 'owner') { $OwnerCount++ }
+            $Finding = if ([string]::IsNullOrWhiteSpace([string]$Instance.endDateTime)) { 'Permanent PIM eligible' } else { 'PIM eligible' }
+            $ActiveType = $ActivePrincipals["$($Instance.principalId)|$($Instance.accessId)"]
+            if ($ActiveType -eq 'activated') { $Finding += ' | Active (Check for accuracy)' }
+            elseif ($ActiveType -eq 'assigned') { $Finding += ' | Active (Assigned; check for accuracy)' }
+            $Row = New-AssignmentReportRow -Group $Group -Type $Finding -Access $Instance.accessId `
                 -PrincipalId $Instance.principalId -Principal $Instance.principal -Start $Instance.startDateTime -End $Instance.endDateTime
+            if ($IncludeActive) { $Row.Status = if ($ActiveType) { 'Eligible | Active' } else { 'Eligible' } }
+            $Row
         }
+        else { $NonCurrentCount++ }
+    }
+    Write-UiLog "PIM eligibility for '$($Group.displayName)' [$($Group.id)]: $($Instances.Count) returned; $MemberCount current member; $OwnerCount current owner; $NonCurrentCount future/expired."
+}
+
+function Add-AssignmentReportRoleDetails
+{
+    param($Row, $Role)
+    foreach ($Property in @('RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId'))
+    {
+        $Row | Add-Member -NotePropertyName $Property -NotePropertyValue $Role.$Property -Force
+    }
+    $Row | Add-Member -NotePropertyName RoleFinding -NotePropertyValue $Role.Finding -Force
+    $Row | Add-Member -NotePropertyName RoleStartUtc -NotePropertyValue $Role.StartUtc -Force
+    $Row | Add-Member -NotePropertyName RoleEndUtc -NotePropertyValue $Role.EndUtc -Force
+    return $Row
+}
+
+function Get-GroupEligibleAccessReportRows
+{
+    param($Group, [datetimeoffset]$Now, [switch]$Enhanced)
+    $Roles = if ($Group.isAssignableToRole -eq $true) {
+        @(@(Get-EntraRoleReportRows -Group $Group) + @(Get-EntraRoleEligibilityReportRows -Group $Group) |
+            Where-Object { $_.Finding -notin @('Future directory role eligibility', 'Expired directory role eligibility') })
+    } else { @() }
+    foreach ($Eligible in @(Get-EligibleReportRows -Group $Group -Now $Now -IncludeActive:$Enhanced))
+    {
+        if ($Enhanced)
+        {
+            $Eligible.ActivationType = if ($Eligible.Status -eq 'Eligible | Active') { 'None (group access active)' } else { 'Group Activation' }
+        }
+        if ($Eligible.Access -eq 'member' -and $Roles.Count -gt 0)
+        {
+            foreach ($Role in $Roles)
+            {
+                $Row = $Eligible | Select-Object -Property *
+                [void](Add-AssignmentReportRoleDetails -Row $Row -Role $Role)
+                if ($Enhanced)
+                {
+                    $Row.ActivationType = if ($Role.Finding -eq 'Eligible directory role (activation required)') {
+                        if ($Row.Status -eq 'Eligible | Active') { 'Role Activation' } else { 'Group Activation; Role Activation' }
+                    } else { $Eligible.ActivationType }
+                    $Row.RoleDetails = $Role.RoleName
+                }
+                $Row
+            }
+        }
+        else {
+            $Eligible
+        }
+    }
+    foreach ($Role in $Roles)
+    {
+        $Principal = @{ displayName = $Group.displayName; '@odata.type' = '#microsoft.graph.group' }
+        $Row = New-AssignmentReportRow -Group $Group -Type $Role.Finding -Access 'group role' `
+            -PrincipalId $Group.id -Principal $Principal -Start $Role.StartUtc -End $Role.EndUtc
+        [void](Add-AssignmentReportRoleDetails -Row $Row -Role $Role)
+        if ($Enhanced)
+        {
+            $Row.Status = if ($Role.Finding -match 'Active') { 'Active' } else { 'Eligible' }
+            $Row.ActivationType = if ($Row.Status -eq 'Active') { 'None (role active)' } else { 'Role Activation' }
+            $Row.RoleDetails = $Role.RoleName
+        }
+        $Row
     }
 }
 
@@ -1892,6 +2153,10 @@ function Get-EligibleReportRows
 function Get-PermanentReportRows
 {
     param($Group, [datetimeoffset]$Now)
+    foreach ($Eligible in @(Get-EligibleReportRows -Group $Group -Now $Now))
+    {
+        if ($Eligible.Finding -eq 'Permanent PIM eligible') { $Eligible }
+    }
     $ActivePrincipals = @{}
     foreach ($Instance in @(Get-GroupReportInstances -GroupId $Group.id -Kind 'assignmentScheduleInstances'))
     {
@@ -1986,8 +2251,8 @@ function Get-EntraRoleEligibilityReportRows
         }
         $Scope = if ($Assignment.directoryScopeId) { [string]$Assignment.directoryScopeId } else { [string]$Assignment.appScopeId }
         if ([string]::IsNullOrWhiteSpace($Scope)) { throw "Directory role eligibility has no scope for group $GroupId." }
-        $StartDate = if ($Assignment.startDateTime) { [datetimeoffset]::Parse([string]$Assignment.startDateTime) } else { $null }
-        $EndDate = if ($Assignment.endDateTime) { [datetimeoffset]::Parse([string]$Assignment.endDateTime) } else { $null }
+        $StartDate = ConvertTo-ReportUtcDate -Value $Assignment.startDateTime
+        $EndDate = ConvertTo-ReportUtcDate -Value $Assignment.endDateTime
         $Finding = 'Eligible directory role (activation required)'
         if ($StartDate -and $StartDate -gt $Now) { $Finding = 'Future directory role eligibility' }
         if ($EndDate -and $EndDate -le $Now) { $Finding = 'Expired directory role eligibility' }
@@ -2000,8 +2265,8 @@ function Get-EntraRoleEligibilityReportRows
             DirectoryScopeId = [string]$Assignment.directoryScopeId
             AppScopeId = [string]$Assignment.appScopeId
             AssignmentId = [string]$Assignment.id
-            StartUtc = [string]$Assignment.startDateTime
-            EndUtc = [string]$Assignment.endDateTime
+            StartUtc = if ($null -ne $StartDate) { $StartDate.ToString('o') } else { '' }
+            EndUtc = if ($null -ne $EndDate) { $EndDate.ToString('o') } else { '' }
         }
     }
 }
@@ -2036,6 +2301,7 @@ function Test-ReportAssignmentScope
 function Invoke-AssignmentReport
 {
     param([ValidateSet('OneEligible', 'AllEligible', 'Permanent', 'EntraRoles')][string]$Mode)
+    $Script:AssignmentReportSnapshots.Remove($Mode)
     $Script:ReportRows = @()
     $Script:ReportMode = $null
     $Script:ReportDiagnostics = $null
@@ -2050,9 +2316,14 @@ function Invoke-AssignmentReport
     {
         $Script:ReportGrid.Columns[$Column].Visible = $Mode -ne 'EntraRoles'
     }
-    foreach ($Column in @('RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId'))
+    foreach ($Column in @('RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId', 'RoleFinding', 'RoleStartUtc', 'RoleEndUtc'))
     {
-        $Script:ReportGrid.Columns[$Column].Visible = $Mode -eq 'EntraRoles' -and $Column -eq 'RoleName'
+        $Script:ReportGrid.Columns[$Column].Visible = ($Mode -eq 'EntraRoles' -and $Column -eq 'RoleName') -or
+            ($Mode -eq 'AllEligible' -and $Column -in @('RoleName', 'DirectoryScopeId', 'AppScopeId', 'RoleFinding', 'RoleStartUtc', 'RoleEndUtc'))
+    }
+    foreach ($Column in @('Status', 'ActivationType', 'RoleDetails'))
+    {
+        $Script:ReportGrid.Columns[$Column].Visible = $Mode -eq 'AllEligible'
     }
     $Script:ReportGrid.Columns['GroupName'].HeaderText = if ($Mode -eq 'EntraRoles') { 'Group name' } else { 'GroupName' }
     $Script:ReportGrid.Columns['RoleName'].HeaderText = if ($Mode -eq 'EntraRoles') { 'Role assigned to group' } else { 'RoleName' }
@@ -2062,7 +2333,7 @@ function Invoke-AssignmentReport
     {
         Assert-GraphReady
         $Context = Get-GraphContext
-        if ($Mode -eq 'EntraRoles' -and -not (Test-EntraRoleReportScope -Context $Context))
+        if ($Mode -in @('EntraRoles', 'AllEligible') -and -not (Test-EntraRoleReportScope -Context $Context))
         {
             $Scopes = @('RoleManagement.Read.Directory', 'RoleEligibilitySchedule.Read.Directory')
             $Prompt = "The Entra role report needs $($Scopes -join ' and ') to read active and eligible role assignments. Reconnect to request consent now? An administrator may need to grant it."
@@ -2079,7 +2350,7 @@ function Invoke-AssignmentReport
             if ($null -eq $Context -or $Context.Account -ne $OriginalAccount -or $Context.TenantId -ne $OriginalTenant)
             {
                 $Script:ConnectionStatusLabel.Text = 'Connection changed; check connection'
-                $Script:ConnectionStatusLabel.ForeColor = [System.Drawing.Color]::DarkOrange
+                Set-UiStatusColor -Control $Script:ConnectionStatusLabel -Color ([System.Drawing.Color]::DarkOrange)
                 throw 'The Graph account or tenant changed during sign-in. Check the connection and run the report again.'
             }
             [void](Test-GraphConnection)
@@ -2089,9 +2360,9 @@ function Invoke-AssignmentReport
                 throw "The signed-in Graph session still lacks the permissions required for active and eligible Entra roles. Ask an administrator to grant consent, then disconnect and reconnect."
             }
         }
-        if ($Mode -eq 'Permanent' -and -not (Test-ReportAssignmentScope -Context $Context))
+        if ($Mode -in @('OneEligible', 'AllEligible', 'Permanent') -and -not (Test-ReportAssignmentScope -Context $Context))
         {
-            $Prompt = "The permanent-access scan needs $($Script:ReportScope). Reconnect to request consent now? An administrator may need to grant it."
+            $Prompt = "Checking current PIM activation or permanent access needs $($Script:ReportScope). Reconnect to request consent now? An administrator may need to grant it."
             if ([System.Windows.Forms.MessageBox]::Show($Script:MainForm, $Prompt, 'Additional Graph permission',
                 [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question) -ne [System.Windows.Forms.DialogResult]::Yes)
             {
@@ -2099,13 +2370,13 @@ function Invoke-AssignmentReport
             }
             $OriginalAccount = $Context.Account
             $OriginalTenant = $Context.TenantId
-            Write-UiLog "Requesting Graph consent for the permanent-access report."
+            Write-UiLog "Requesting Graph consent to read current PIM active assignments."
             Connect-MgGraph -Scopes ($Script:GraphScopes + $Script:ReportScope) -TenantId $OriginalTenant -ContextScope Process -ErrorAction Stop | Out-Null
             $Context = Get-GraphContext
             if ($null -eq $Context -or $Context.Account -ne $OriginalAccount -or $Context.TenantId -ne $OriginalTenant)
             {
                 $Script:ConnectionStatusLabel.Text = 'Connection changed; check connection'
-                $Script:ConnectionStatusLabel.ForeColor = [System.Drawing.Color]::DarkOrange
+                Set-UiStatusColor -Control $Script:ConnectionStatusLabel -Color ([System.Drawing.Color]::DarkOrange)
                 throw 'The Graph account or tenant changed during sign-in. Check the connection and run the report again.'
             }
             [void](Test-GraphConnection)
@@ -2115,12 +2386,25 @@ function Invoke-AssignmentReport
                 throw "The signed-in Graph session still lacks $($Script:ReportScope). Ask an administrator to grant consent, then disconnect and reconnect."
             }
         }
+        if ($Mode -in @('AllEligible', 'Permanent'))
+        {
+            if ([System.Windows.Forms.MessageBox]::Show($Script:MainForm,
+                'This read-only scan uses Graph beta to discover all PIM-managed groups, including non-role-assignable security and Microsoft 365 groups. Beta APIs can change. Continue?',
+                'Confirm PIM group discovery', [System.Windows.Forms.MessageBoxButtons]::YesNo,
+                [System.Windows.Forms.MessageBoxIcon]::Warning) -ne [System.Windows.Forms.DialogResult]::Yes)
+            {
+                $Script:ReportStatus.Text = 'Scan cancelled.'
+                return
+            }
+            Request-PermissionAuditGraphScopes -ExpectedContext $Context -Scopes @('PrivilegedAccess.Read.AzureADGroup', 'Directory.Read.All')
+            $Context = Get-GraphContext
+        }
         $ConnectionDetails = Get-GraphConnectionDetails -Context $Context
         $Script:TabControl.Enabled = $false
         $Script:AuditBrowseButton.Enabled = $false
         $Script:MainForm.UseWaitCursor = $true
         [System.Windows.Forms.Application]::DoEvents()
-        $Groups = if ($Mode -eq 'OneEligible') { @(Get-ExistingPimGroup -GroupNameOrId $Script:ReportGroupBox.Text) } else { @(Get-ReportGroups) }
+        $Groups = @(Get-AssignmentReportGroups -Mode $Mode -GroupNameOrId $Script:ReportGroupBox.Text)
         $Rows = [System.Collections.Generic.List[object]]::new()
         $Now = [datetimeoffset]::UtcNow
         $Index = 0
@@ -2133,19 +2417,18 @@ function Invoke-AssignmentReport
             $Findings = switch ($Mode)
             {
                 'Permanent' { @(Get-PermanentReportRows -Group $Group -Now $Now) }
+                'AllEligible' { @(Get-GroupEligibleAccessReportRows -Group $Group -Now $Now -Enhanced) }
                 'EntraRoles' {
                     @(Get-EntraRoleReportRows -Group $Group) + @(Get-EntraRoleEligibilityReportRows -Group $Group)
                 }
-                default { @(Get-EligibleReportRows -Group $Group -Now $Now) }
+                default { @(Get-EligibleReportRows -Group $Group -Now $Now -IncludeActive) }
             }
             foreach ($Finding in $Findings) { $Rows.Add($Finding) }
         }
-        $Script:ReportRows = if ($Mode -eq 'AllEligible') {
-            @($Rows.ToArray() | Select-Object -Property GroupName, GroupId, Finding, Access, PrincipalName, UserPrincipalName, StartUtc, EndUtc)
-        } else { $Rows.ToArray() }
+        $Script:ReportRows = $Rows.ToArray()
         foreach ($Row in $Script:ReportRows)
         {
-            [void]$Script:ReportGrid.Rows.Add(@($Row.GroupName, $Row.GroupId, $Row.Finding, $Row.Access, $Row.PrincipalName, $Row.UserPrincipalName, $Row.PrincipalId, $Row.PrincipalType, $Row.StartUtc, $Row.EndUtc, $Row.RoleName, $Row.RoleDefinitionId, $Row.DirectoryScopeId, $Row.AppScopeId, $Row.AssignmentId))
+            [void]$Script:ReportGrid.Rows.Add(@($Row.GroupName, $Row.GroupId, $Row.Finding, $Row.Access, $Row.PrincipalName, $Row.UserPrincipalName, $Row.PrincipalId, $Row.PrincipalType, $Row.StartUtc, $Row.EndUtc, $Row.RoleName, $Row.RoleDefinitionId, $Row.DirectoryScopeId, $Row.AppScopeId, $Row.AssignmentId, $Row.RoleFinding, $Row.RoleStartUtc, $Row.RoleEndUtc, $Row.Status, $Row.ActivationType, $Row.RoleDetails))
         }
         $Script:ReportStatus.Text = "Completed: $($Groups.Count) group(s), $($Rows.Count) finding(s)."
         $Script:ReportMode = $Mode
@@ -2154,6 +2437,15 @@ function Invoke-AssignmentReport
             CompletedUtc = [datetime]::UtcNow.ToString('o')
             Connection = $ConnectionDetails
             ApiRequests = $Script:ReportApiRequests.ToArray()
+        }
+        $SnapshotRows = @(if ($Mode -eq 'Permanent') {
+            $Script:ReportRows | Where-Object { $_.Finding -ne 'Permanent PIM eligible' }
+        } else { $Script:ReportRows })
+        $Script:AssignmentReportSnapshots[$Mode] = [pscustomobject]@{
+            Rows = $SnapshotRows
+            CompletedUtc = $Script:ReportDiagnostics.CompletedUtc
+            TenantId = [string]$ConnectionDetails.TenantId
+            Connection = $ConnectionDetails
         }
         $Script:ReportExportButton.Enabled = $Rows.Count -gt 0
         Write-UiLog "Assignment report ${Mode} completed: $($Groups.Count) group(s), $($Rows.Count) finding(s)."
@@ -2175,6 +2467,7 @@ function Invoke-AssignmentReport
         $Script:TabControl.Enabled = $true
         $Script:AuditBrowseButton.Enabled = $true
         $Script:MainForm.UseWaitCursor = $false
+        Update-PermissionAuditExportState
     }
 }
 
@@ -2394,11 +2687,29 @@ function Write-AssignmentReportFile
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Rows,
-        [AllowNull()][object]$Diagnostics
+        [AllowNull()][object]$Diagnostics,
+        [AllowNull()][object]$AssignmentReports,
+        [switch]$Append
     )
 
+    if ($null -ne $Diagnostics)
+    {
+        $Diagnostics = $Diagnostics | Select-Object -Property *
+        if ($Script:SessionApiRequests -and $Script:SessionApiRequests.Count -gt 0)
+        {
+            $Diagnostics | Add-Member -NotePropertyName ApiRequests -NotePropertyValue $Script:SessionApiRequests.ToArray() -Force
+        }
+        if ($Script:SessionConnections -and $Script:SessionConnections.Count -gt 0)
+        {
+            $Diagnostics | Add-Member -NotePropertyName Connections -NotePropertyValue $Script:SessionConnections.ToArray() -Force
+        }
+    }
     $Extension = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
     if ($Extension -notin @('.csv', '.xlsx')) { throw 'Choose a .csv or .xlsx report file.' }
+    if ($Append -and ($Extension -ne '.xlsx' -or -not (Test-Path -LiteralPath $Path)))
+    {
+        throw 'Append requires an existing XLSX audit workbook. CSV exports support replacement only.'
+    }
     if ($Extension -eq '.xlsx')
     {
         if (-not (Get-Module -ListAvailable -Name ImportExcel))
@@ -2410,6 +2721,15 @@ function Write-AssignmentReportFile
     $SafeRows = @(ConvertTo-SafeExportRows -Rows $Rows)
     $IsPermissionAudit = $null -ne $Diagnostics -and $Diagnostics.ReportMode -eq 'CrossServicePermissions'
     $IncludeAzure = $IsPermissionAudit -and @($Diagnostics.Services) -contains 'Azure resource RBAC'
+    $AssignmentDefinitions = @(
+        @{ Mode = 'AllEligible'; Sheet = 'PIM Eligible Users'; Table = 'PIMEligibleUsers' }
+        @{ Mode = 'Permanent'; Sheet = 'PIM Permanent Active Users'; Table = 'PIMPermanentActiveUsers' }
+        @{ Mode = 'OneEligible'; Sheet = 'PIM One Group Eligible'; Table = 'PIMOneGroupEligible' }
+        @{ Mode = 'EntraRoles'; Sheet = 'Entra Group Roles'; Table = 'EntraGroupRoles' }
+    )
+    $PrimaryDefinition = $AssignmentDefinitions | Where-Object { $_.Mode -eq $Diagnostics.ReportMode } | Select-Object -First 1
+    $PrimarySheet = if ($IsPermissionAudit) { 'PIM-Group-Assignments' } elseif ($PrimaryDefinition) { $PrimaryDefinition.Sheet } else { 'Assignments' }
+    $PrimaryTable = if ($IsPermissionAudit) { 'PIMGroupAssignments' } elseif ($PrimaryDefinition) { $PrimaryDefinition.Table } else { 'PIMAssignments' }
     if ($Extension -eq '.xlsx' -and $IncludeAzure)
     {
         foreach ($Row in $SafeRows)
@@ -2421,10 +2741,91 @@ function Write-AssignmentReportFile
         }
     }
     $TableStyle = if ($IsPermissionAudit) { 'Light21' } else { 'Light20' }
+    $ServiceSheets = @{
+        'Entra directory roles' = 'Entra Directory Roles'
+        'Azure resource RBAC' = 'Azure RBAC'
+        'Microsoft Intune RBAC' = 'Intune RBAC'
+        'Windows 365 / Cloud PC RBAC' = 'Windows 365 Cloud PC'
+        'Microsoft Purview compliance RBAC' = 'Purview Compliance RBAC'
+        'Exchange Online RBAC' = 'Exchange Online RBAC'
+        'Microsoft Defender RBAC' = 'Defender RBAC'
+        'Power Platform permissions' = 'Power Platform'
+        'Enterprise application role assignments' = 'Enterprise Application Roles'
+        'Fabric / Power BI workspace roles' = 'Fabric Power BI'
+        'Teams permissions' = 'Teams Permissions'
+        'SharePoint site permissions' = 'SharePoint Permissions'
+        'Azure DevOps permissions' = 'Azure DevOps'
+        'Purview Data Map / catalog roles' = 'Purview Data Map'
+    }
     $TempPath = Join-Path ([System.IO.Path]::GetDirectoryName($Path)) ('.PIM-Assignment-Report-' + [guid]::NewGuid().ToString() + $Extension)
     $TempDiagnosticsPath = $null
+    $Previous = @{ Connection = @(); 'API requests' = @(); 'PIM scan details' = @(); Coverage = @(); 'Service connections' = @() }
+    $PreserveSummary = $Append -and $IsPermissionAudit -and @($Diagnostics.Services).Count -eq 0 -and $SafeRows.Count -eq 0
     try
     {
+        if ($Append)
+        {
+            if (-not $IsPermissionAudit -or [string]::IsNullOrWhiteSpace([string]$Diagnostics.Connection.TenantId))
+            {
+                throw 'Append requires audit diagnostics with a verified Graph tenant.'
+            }
+            Copy-Item -LiteralPath $Path -Destination $TempPath -ErrorAction Stop
+            $Package = Open-ExcelPackage -Path $TempPath -ErrorAction Stop
+            try
+            {
+                foreach ($Name in @('Connection', 'API requests', 'PIM scan details', 'Coverage', 'Service connections'))
+                {
+                    $Sheet = $Package.Workbook.Worksheets[$Name]
+                    if ($Sheet -and $Sheet.Dimension -and $Sheet.Dimension.End.Row -gt 1)
+                    {
+                        $Previous[$Name] = @(Import-Excel -ExcelPackage $Package -WorksheetName $Name -ErrorAction Stop)
+                    }
+                }
+                $TenantIds = @(@($Previous['Connection']) + @($Previous['PIM scan details']) |
+                    Where-Object { $_.TenantId } | Select-Object -ExpandProperty TenantId -Unique)
+                if ($TenantIds.Count -ne 1 -or $TenantIds[0] -ne [string]$Diagnostics.Connection.TenantId)
+                {
+                    throw 'The existing workbook is from a different or unknown tenant. Choose a different file or replace it.'
+                }
+                $LegacySummary = $Package.Workbook.Worksheets['Assignments']
+                if ($LegacySummary -and -not $Package.Workbook.Worksheets['PIM-Group-Assignments'] -and
+                    $LegacySummary.Cells[1, 2].Text -eq 'Dashboard/Portal' -and $LegacySummary.Cells[1, 3].Text -eq 'RoleAssignment')
+                {
+                    $LegacySummary.Name = 'PIM-Group-Assignments'
+                }
+                $ReplaceSheets = @('Connection', 'API requests')
+                if (-not $PreserveSummary) { $ReplaceSheets += $PrimarySheet }
+                foreach ($Definition in $AssignmentDefinitions)
+                {
+                    if ($AssignmentReports -and $AssignmentReports[$Definition.Mode])
+                    {
+                        $ReplaceSheets += @($Definition.Sheet, 'PIM scan details')
+                    }
+                }
+                foreach ($Service in @($Diagnostics.Services))
+                {
+                    if (-not $ServiceSheets[$Service]) { throw "No audit worksheet is defined for selected service '$(Get-PermissionAuditDisplayName -Service $Service)'." }
+                    $ReplaceSheets += $ServiceSheets[$Service]
+                }
+                if (@($Diagnostics.Services).Count -gt 0) { $ReplaceSheets += 'Coverage' }
+                if (@($Diagnostics.ServiceConnections).Count -gt 0) { $ReplaceSheets += 'Service connections' }
+                if ($IncludeAzure) { $ReplaceSheets += 'Azure IAM Assignments' }
+                if (@($Diagnostics.Services) -contains 'Microsoft Purview compliance RBAC') { $ReplaceSheets += 'Purview Roles' }
+                if (@($Diagnostics.Services) -contains 'Microsoft Intune RBAC') { $ReplaceSheets += 'Intune Roles' }
+                foreach ($Name in @($ReplaceSheets | Select-Object -Unique))
+                {
+                    if ($Package.Workbook.Worksheets[$Name]) { $Package.Workbook.Worksheets.Delete($Name) }
+                }
+                $RebuildWorkbook = $Package.Workbook.Worksheets.Count -eq 0
+                if (-not $RebuildWorkbook) { $Package.Save() }
+            }
+            finally { $Package.Dispose() }
+            if ($RebuildWorkbook)
+            {
+                # Excel cannot save a workbook without sheets; the exports below recreate the temporary file.
+                Remove-Item -LiteralPath $TempPath -ErrorAction Stop
+            }
+        }
         if ($Extension -eq '.csv')
         {
             if ($IsPermissionAudit -and $SafeRows.Count -eq 0)
@@ -2442,18 +2843,48 @@ function Write-AssignmentReportFile
         }
         else
         {
-            if ($IsPermissionAudit -and $SafeRows.Count -eq 0)
+            if (-not $PreserveSummary -and $IsPermissionAudit -and $SafeRows.Count -eq 0)
             {
                 $EmptyRoleTable = [System.Data.DataTable]::new()
                 [void]$EmptyRoleTable.Columns.Add('GroupName', [string])
                 [void]$EmptyRoleTable.Columns.Add('Dashboard/Portal', [string])
                 [void]$EmptyRoleTable.Columns.Add('RoleAssignment', [string])
                 if ($IncludeAzure) { [void]$EmptyRoleTable.Columns.Add('Azure IAM Assignments', [string]) }
-                Export-Excel -InputObject $EmptyRoleTable -Path $TempPath -WorksheetName 'Assignments' -TableName 'PIMAssignments' -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
+                Export-Excel -InputObject $EmptyRoleTable -Path $TempPath -WorksheetName $PrimarySheet -TableName $PrimaryTable -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
             }
-            else
+            elseif (-not $PreserveSummary)
             {
-                $SafeRows | Export-Excel -Path $TempPath -WorksheetName 'Assignments' -TableName 'PIMAssignments' -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
+                $SafeRows | Export-Excel -Path $TempPath -WorksheetName $PrimarySheet -TableName $PrimaryTable -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
+            }
+            if ($IsPermissionAudit -and $AssignmentReports)
+            {
+                $ScanDetails = @($Previous['PIM scan details'] | Where-Object { -not $AssignmentReports[$_.ReportMode] })
+                foreach ($Definition in $AssignmentDefinitions)
+                {
+                    $Snapshot = $AssignmentReports[$Definition.Mode]
+                    if ($null -eq $Snapshot) { continue }
+                    $SnapshotRows = @(ConvertTo-SafeExportRows -Rows @($Snapshot.Rows))
+                    if ($SnapshotRows.Count -gt 0)
+                    {
+                        $SnapshotRows | Export-Excel -Path $TempPath -WorksheetName $Definition.Sheet -TableName $Definition.Table -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
+                    }
+                    else
+                    {
+                        $EmptyTable = [System.Data.DataTable]::new()
+                        foreach ($Column in @('GroupName', 'GroupId', 'Finding', 'Access', 'PrincipalName', 'UserPrincipalName', 'PrincipalId',
+                            'StartUtc', 'EndUtc', 'RoleName', 'RoleDefinitionId', 'AssignmentId', 'RoleFinding', 'RoleStartUtc', 'RoleEndUtc'))
+                        {
+                            [void]$EmptyTable.Columns.Add($Column, [string])
+                        }
+                        Export-Excel -InputObject $EmptyTable -Path $TempPath -WorksheetName $Definition.Sheet -TableName $Definition.Table -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
+                    }
+                    $ScanDetails += [pscustomobject]@{ ReportMode = $Definition.Mode; CompletedUtc = $Snapshot.CompletedUtc; TenantId = $Snapshot.TenantId; Findings = $SnapshotRows.Count }
+                }
+                if ($ScanDetails.Count -gt 0)
+                {
+                    ConvertTo-SafeExportRows -Rows $ScanDetails |
+                        Export-Excel -Path $TempPath -WorksheetName 'PIM scan details' -TableName 'PIMScanDetails' -TableStyle $TableStyle -AutoSize -FreezeTopRow -NoNumberConversion '*' -NoHyperLinkConversion '*'
+                }
             }
             if ($IncludeAzure)
             {
@@ -2509,49 +2940,95 @@ function Write-AssignmentReportFile
                     Export-Excel -InputObject $EmptyIntuneTable -Path $TempPath -WorksheetName 'Intune Roles' -TableName 'IntuneRoleAssignments' -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
                 }
             }
+            if ($IsPermissionAudit)
+            {
+                foreach ($Service in @($Diagnostics.Services | Select-Object -Unique))
+                {
+                    $SheetName = $ServiceSheets[$Service]
+                    if (-not $SheetName) { throw "No audit worksheet is defined for selected service '$(Get-PermissionAuditDisplayName -Service $Service)'." }
+                    $ServiceRows = @($Diagnostics.ServiceFindings | Where-Object { $_.Service -eq $Service })
+                    if ($ServiceRows.Count -eq 0)
+                    {
+                        $ServiceRows = @($Diagnostics.Coverage | Where-Object { $_.Service -eq $Service })
+                    }
+                    if ($ServiceRows.Count -eq 0)
+                    {
+                        $ServiceRows = @(New-PermissionAuditRow -Service $Service -RecordType Coverage -Status 'Not audited' `
+                            -Details 'No findings or coverage were recorded for this service. Review the scan diagnostics; this does not prove no access.')
+                    }
+                    $ServiceTable = 'Audit' + ($SheetName -replace '[^A-Za-z0-9]', '')
+                    $SafeServiceRows = @(ConvertTo-SafeExportRows -Rows $ServiceRows)
+                    foreach ($Row in $SafeServiceRows)
+                    {
+                        foreach ($Property in $Row.PSObject.Properties)
+                        {
+                            if (([string]$Property.Value).Length -gt 32767)
+                            {
+                                throw "Service '$(Get-PermissionAuditDisplayName -Service $Service)' field '$($Property.Name)' exceeds Excel's 32,767-character cell limit. Export to CSV to retain the complete service findings."
+                            }
+                        }
+                    }
+                    $SafeServiceRows |
+                        Export-Excel -Path $TempPath -WorksheetName $SheetName -TableName $ServiceTable -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
+                }
+            }
             if ($null -ne $Diagnostics)
             {
-                $ConnectionRow = $Diagnostics.Connection | Select-Object -Property *,
+                $ConnectionRows = @($Diagnostics.Connections | Where-Object { $null -ne $_ })
+                if ($ConnectionRows.Count -eq 0) { $ConnectionRows = @($Diagnostics.Connection) }
+                $ConnectionRows = @($ConnectionRows | Select-Object -Property CapturedUtc, Section, Caller, Service,
+                    Account, TenantId, AuthType, Environment, ApiHost, Endpoint, ClientId, ContextScope, Scopes,
+                    GraphAuthenticationVersion, PowerShellVersion, ModulePrefix, Verification,
                     @{ Name = 'ReportMode'; Expression = { $Diagnostics.ReportMode } },
-                    @{ Name = 'CompletedUtc'; Expression = { $Diagnostics.CompletedUtc } }
-                ConvertTo-SafeExportRows -Rows @($ConnectionRow) |
+                    @{ Name = 'CompletedUtc'; Expression = { $Diagnostics.CompletedUtc } })
+                $ConnectionRows = @($Previous['Connection']) + $ConnectionRows
+                ConvertTo-SafeExportRows -Rows $ConnectionRows |
                     Export-Excel -Path $TempPath -WorksheetName 'Connection' -TableName 'GraphConnection' -TableStyle $TableStyle -AutoSize -FreezeTopRow -NoNumberConversion '*' -NoHyperLinkConversion '*'
-                if (@($Diagnostics.ApiRequests).Count -gt 0)
+                $ApiRows = @($Previous['API requests']) + @($Diagnostics.ApiRequests | Where-Object { $null -ne $_ })
+                if ($ApiRows.Count -gt 0)
                 {
-                    ConvertTo-SafeExportRows -Rows @($Diagnostics.ApiRequests) |
+                    ConvertTo-SafeExportRows -Rows $ApiRows |
                         Export-Excel -Path $TempPath -WorksheetName 'API requests' -TableName 'GraphApiRequests' -TableStyle $TableStyle -AutoSize -FreezeTopRow -NoNumberConversion '*' -NoHyperLinkConversion '*'
                 }
                 if ($IsPermissionAudit -and @($Diagnostics.ServiceConnections).Count -gt 0)
                 {
-                    ConvertTo-SafeExportRows -Rows @($Diagnostics.ServiceConnections) |
+                    ConvertTo-SafeExportRows -Rows (@($Previous['Service connections']) + @($Diagnostics.ServiceConnections)) |
                         Export-Excel -Path $TempPath -WorksheetName 'Service connections' -TableName 'ServiceConnections' -TableStyle $TableStyle -AutoSize -FreezeTopRow -NoNumberConversion '*' -NoHyperLinkConversion '*'
                 }
-                if ($IsPermissionAudit -and @($Diagnostics.Coverage).Count -gt 0)
+                if ($IsPermissionAudit -and @($Diagnostics.Services).Count -gt 0)
                 {
-                    $CoverageRows = @($Diagnostics.Coverage | Select-Object Service, Status, Scope, Details)
-                    ConvertTo-SafeExportRows -Rows $CoverageRows |
-                        Export-Excel -Path $TempPath -WorksheetName 'Coverage' -TableName 'AuditCoverage' -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
+                    $CoverageRows = @($Previous['Coverage'] | Where-Object { $_.Service -notin @($Diagnostics.Services) }) +
+                        @($Diagnostics.Coverage | Select-Object Service, Status, Scope, Details)
+                    if ($CoverageRows.Count -gt 0)
+                    {
+                        ConvertTo-SafeExportRows -Rows $CoverageRows |
+                            Export-Excel -Path $TempPath -WorksheetName 'Coverage' -TableName 'AuditCoverage' -TableStyle $TableStyle -AutoSize -FreezeTopRow -AutoFilter -NoNumberConversion '*' -NoHyperLinkConversion '*'
+                    }
                 }
             }
-            if ($IncludeAzure)
+            if ($IsPermissionAudit)
             {
                 $Package = Open-ExcelPackage -Path $TempPath -ErrorAction Stop
                 try
                 {
-                    $Sheet = $Package.Workbook.Worksheets['Assignments']
-                    $Sheet.Column(4).Width = 70
-                    $Sheet.Column(4).Style.WrapText = $true
-                    $Sheet.Column(4).Style.VerticalAlignment = [OfficeOpenXml.Style.ExcelVerticalAlignment]::Top
-                    for ($Index = 0; $Index -lt $SafeRows.Count; $Index++)
+                    $Sheet = $Package.Workbook.Worksheets[$PrimarySheet]
+                    if ($Sheet) { $Package.Workbook.Worksheets.MoveToStart($PrimarySheet) }
+                    if ($IncludeAzure)
                     {
-                        $Text = [string]$SafeRows[$Index].'Azure IAM Assignments'
-                        if (-not $Text) { continue }
-                        $Lines = 0
-                        foreach ($Line in ($Text -split '\r?\n'))
+                        $Sheet.Column(4).Width = 70
+                        $Sheet.Column(4).Style.WrapText = $true
+                        $Sheet.Column(4).Style.VerticalAlignment = [OfficeOpenXml.Style.ExcelVerticalAlignment]::Top
+                        for ($Index = 0; $Index -lt $SafeRows.Count; $Index++)
                         {
-                            $Lines += [Math]::Max(1, [Math]::Ceiling($Line.Length / 65.0))
+                            $Text = [string]$SafeRows[$Index].'Azure IAM Assignments'
+                            if (-not $Text) { continue }
+                            $Lines = 0
+                            foreach ($Line in ($Text -split '\r?\n'))
+                            {
+                                $Lines += [Math]::Max(1, [Math]::Ceiling($Line.Length / 65.0))
+                            }
+                            $Sheet.Row($Index + 2).Height = [Math]::Min(409, [Math]::Max(15, $Lines * 15))
                         }
-                        $Sheet.Row($Index + 2).Height = [Math]::Min(409, [Math]::Max(15, $Lines * 15))
                     }
                     $Package.Save()
                 }
@@ -2589,9 +3066,9 @@ function Export-AssignmentReport
         $ReportName = switch ($Script:ReportMode)
         {
             'OneEligible' { 'one-group-eligible' }
-            'AllEligible' { 'all-eligible' }
-            'Permanent' { 'all-permanent' }
-            'EntraRoles' { 'entra-roles' }
+            'AllEligible' { 'All-Eligible' }
+            'Permanent' { 'All-Permanent' }
+            'EntraRoles' { 'Entra-Roles' }
             default { throw 'The report type is unavailable. Run the report again before exporting.' }
         }
         $Dialog.FileName = "$(Get-Date -Format 'yyyy-MM-dd_HHmm')-$ReportName-PIM-Assignment-Report"
@@ -2660,15 +3137,20 @@ function New-PermissionAuditRow
 function Invoke-PermissionAuditRead
 {
     param([string]$Service, [string]$Operation, [scriptblock]$Action)
+    $Origin = Get-DiagnosticContext
     $Entry = [pscustomobject][ordered]@{
-        TimestampUtc = [datetime]::UtcNow.ToString('yyyy-MM-dd_HHmmss')
+        TimestampUtc = [datetime]::UtcNow.ToString('o')
+        Section = 'Permission Audit'
+        Caller = $Origin.Caller
+        Account = $Script:AuditAccount
+        TenantId = $Script:AuditTenant
         Method = 'Read'
         Uri = Get-GraphRequestLogUri -Uri $Operation
         HttpStatusCode = $null
         Outcome = 'Pending'
         Service = $Service
     }
-    Write-UiLog "Permission audit read [$Service]: $($Entry.Uri)"
+    Write-UiLog "Permission audit read [$(Get-PermissionAuditDisplayName -Service $Service)]: $($Entry.Uri)"
     try
     {
         & $Action
@@ -2682,7 +3164,8 @@ function Invoke-PermissionAuditRead
     finally
     {
         if ($Script:CaptureReportApi) { $Script:ReportApiRequests.Add($Entry) }
-        Write-UiLog "Permission audit read [$Service]: $($Entry.Outcome); $($Entry.Uri)"
+        Add-SessionDiagnostic -Kind ApiRequest -Entry $Entry
+        Write-UiLog "Permission audit read [$(Get-PermissionAuditDisplayName -Service $Service)]: $($Entry.Outcome); $($Entry.Uri)"
     }
 }
 
@@ -2691,7 +3174,11 @@ function Add-PermissionAuditConnection
 {
     param([string]$Service, [string]$Account, [string]$TenantId, [string]$Environment,
         [string]$Endpoint, [string]$Prefix, [string]$Verification)
-    $Script:PermissionAuditConnections.Add([pscustomobject][ordered]@{
+    $Origin = Get-DiagnosticContext
+    $Entry = [pscustomobject][ordered]@{
+        CapturedUtc = [datetime]::UtcNow.ToString('o')
+        Section = 'Permission Audit'
+        Caller = $Origin.Caller
         Service = $Service
         Account = $Account
         TenantId = $TenantId
@@ -2699,7 +3186,9 @@ function Add-PermissionAuditConnection
         Endpoint = $Endpoint
         ModulePrefix = $Prefix
         Verification = $Verification
-    })
+    }
+    $Script:PermissionAuditConnections.Add($Entry)
+    Add-SessionDiagnostic -Kind Connection -Entry $Entry
 }
 
 
@@ -2751,7 +3240,7 @@ function Get-PermissionAuditGroups
         $Group = Invoke-PimGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/groups/${Id}?`$select=id,displayName,securityEnabled,mailEnabled,groupTypes,isAssignableToRole,resourceProvisioningOptions"
         if ([string]$Group.id -ne [string]$Id -or [string]::IsNullOrWhiteSpace([string]$Group.displayName))
         {
-            throw "Cannot resolve PIM-managed group $Id. Discovery is incomplete; no audit will be published."
+            throw "Cannot resolve PIM-managed group $Id. Discovery is incomplete; no report will be published."
         }
         $Group
     }
@@ -2913,7 +3402,7 @@ function Get-PermissionAuditHttpCollection
     {
         $Parsed = [uri]$Uri
         if ($Parsed.Scheme -ne 'https' -or $Parsed.Host -ne $HostName -or $Parsed.Port -ne 443 -or
-            $Parsed.UserInfo -or $Seen.ContainsKey($Uri)) { throw "Invalid or repeated $Service pagination URL." }
+            $Parsed.UserInfo -or $Seen.ContainsKey($Uri)) { throw "Invalid or repeated $(Get-PermissionAuditDisplayName -Service $Service) pagination URL." }
         $Seen[$Uri] = $true
         $Response = Invoke-PermissionAuditRead -Service $Service -Operation $Uri -Action {
             if ($PowerPlatform)
@@ -2941,7 +3430,7 @@ function Get-PermissionAuditHttpCollection
         if ($Single) { return $Response }
         if ($null -eq $Response -or $null -eq $Response.PSObject.Properties['value'] -or $null -eq $Response.value)
         {
-            throw "$Service returned an invalid collection."
+            throw "$(Get-PermissionAuditDisplayName -Service $Service) returned an invalid collection."
         }
         foreach ($Item in $Response.value) { $Item }
         $Uri = [string]$Response.nextLink
@@ -3048,7 +3537,7 @@ function Get-PermissionAuditAzureRows
 {
     param([object[]]$Groups, [hashtable]$Paths, $Profile)
     $Service = 'Azure resource RBAC'
-    if (-not (Get-Module -ListAvailable -Name Az.Resources)) { throw 'Az.Resources is required for Azure resource RBAC. Install-Module Az.Resources -Scope CurrentUser' }
+    if (-not (Get-Module -ListAvailable -Name Az.Resources)) { throw 'Az.Resources is required for Azure resource roles. Install-Module Az.Resources -Scope CurrentUser' }
     Import-Module Az.Resources -ErrorAction Stop
     $State = @{ Scopes = @{}; Assignments = @{}; Unresolved = @{}; ManagementNames = @{}; SubscriptionNames = @{}
         Rows = [System.Collections.Generic.List[object]]::new() }
@@ -3211,15 +3700,15 @@ function Connect-PermissionAuditExchange
                 else { $Connection = $Candidate; break }
             }
         }
-        Write-UiLog "Permission audit [$Service] connection verification: $Reason"
+        Write-UiLog "Permission audit [$(Get-PermissionAuditDisplayName -Service $Service)] connection verification: $Reason"
         foreach ($Candidate in $Connections)
         {
             Write-UiLog "Permission audit connection: Prefix=$Prefix; ConnectionId=$($Candidate.ConnectionId); Module=$($Candidate.ModuleName); State=$($Candidate.State); TenantId=$($Candidate.TenantID); IsEopSession=$($Candidate.IsEopSession); Endpoint=$($Candidate.ConnectionUri)."
         }
         if ($Attempt -eq 0)
         {
-            Set-PermissionAuditProgress "Connecting to dashboard/admin center: $Service..."
-            Write-UiLog "Permission audit [$Service]: connecting as '$($Context.Account)' and importing $Prefix commands in the audit runspace."
+            Set-PermissionAuditProgress "Connecting to dashboard/admin center: $(Get-PermissionAuditDisplayName -Service $Service)..."
+            Write-UiLog "Permission audit [$(Get-PermissionAuditDisplayName -Service $Service)]: connecting as '$($Context.Account)' and importing $Prefix commands in the audit runspace."
             if ($Compliance)
             {
                 Connect-IPPSSession -UserPrincipalName $Context.Account -Prefix $Prefix -ShowBanner:$false -ErrorAction Stop | Out-Null
@@ -3285,7 +3774,7 @@ function Get-PermissionAuditComplianceRows
         catch
         {
             $MemberError = $_.Exception.Message
-            Write-UiLog "Permission audit [$Service] role group '$($RoleGroup.Name)' not audited: $MemberError"
+            Write-UiLog "Permission audit [$(Get-PermissionAuditDisplayName -Service $Service)] role group '$($RoleGroup.Name)' not audited: $MemberError"
             New-PermissionAuditRow -Service $Service -RecordType Coverage -Status 'Not audited' `
                 -Scope "Role group: $($RoleGroup.Name) [$($RoleGroup.Guid)]" -Details $MemberError
         }
@@ -3443,21 +3932,21 @@ function Get-PermissionAuditUnifiedRoleRows
     $Roles = @{}
     foreach ($Role in @(Get-GraphCollection -Uri "https://graph.microsoft.com/beta/roleManagement/$Provider/roleDefinitions"))
     {
-        if (-not $Role.id -or -not $Role.displayName) { throw "$Service returned an invalid role definition." }
+        if (-not $Role.id -or -not $Role.displayName) { throw "$(Get-PermissionAuditDisplayName -Service $Service) returned an invalid role definition." }
         $Roles[[string]$Role.id] = $Role
     }
     foreach ($Assignment in @(Get-GraphCollection -Uri "https://graph.microsoft.com/beta/roleManagement/$Provider/roleAssignments"))
     {
         if (-not $Assignment.id -or -not $Assignment.roleDefinitionId -or @($Assignment.principalIds).Count -eq 0)
         {
-            throw "$Service returned an incomplete unified RBAC assignment."
+            throw "$(Get-PermissionAuditDisplayName -Service $Service) returned an incomplete unified role assignment."
         }
         foreach ($Id in $Assignment.principalIds)
         {
             if (-not $Targets.ContainsKey([string]$Id)) { continue }
             $Role = $Roles[[string]$Assignment.roleDefinitionId]
             $Scopes = @($Assignment.directoryScopeIds) + @($Assignment.appScopeIds) | Where-Object { $_ }
-            if (-not $Role -or @($Scopes).Count -eq 0) { throw "Cannot resolve role or scopes for $Service assignment $($Assignment.id)." }
+            if (-not $Role -or @($Scopes).Count -eq 0) { throw "Cannot resolve role or scopes for $(Get-PermissionAuditDisplayName -Service $Service) assignment $($Assignment.id)." }
             $Details = if ($Provider -eq 'defender') {
                 "Unified RBAC assignment: $($Assignment.displayName). Activation of unified RBAC for each workload and legacy workload-specific permissions are not evaluated."
             } else {
@@ -3536,7 +4025,7 @@ function Get-PermissionAuditIntuneRows
     }
     catch
     {
-        Write-UiLog "Permission audit [$Service] scope tags not resolved: $($_.Exception.Message)"
+        Write-UiLog "Permission audit [$(Get-PermissionAuditDisplayName -Service $Service)] scope tags not resolved: $($_.Exception.Message)"
         New-PermissionAuditRow -Service $Service -RecordType Coverage -Status Partial -Scope 'Scope tags' `
             -Details "Scope tag names could not be read; IDs are shown instead. $($_.Exception.Message)"
     }
@@ -3556,7 +4045,7 @@ function Get-PermissionAuditIntuneRows
         }
         catch
         {
-            Write-UiLog "Permission audit [$Service] role '$RoleName' not audited: $($_.Exception.Message)"
+            Write-UiLog "Permission audit [$(Get-PermissionAuditDisplayName -Service $Service)] role '$RoleName' not audited: $($_.Exception.Message)"
             New-PermissionAuditRow -Service $Service -RecordType Coverage -Status 'Not audited' `
                 -Scope "Role: $RoleName [$RoleId]" -Details $_.Exception.Message
             continue
@@ -3571,7 +4060,7 @@ function Get-PermissionAuditIntuneRows
             }
             catch
             {
-                Write-UiLog "Permission audit [$Service] assignment '$($ListedAssignment.displayName)' details not read: $($_.Exception.Message)"
+                Write-UiLog "Permission audit [$(Get-PermissionAuditDisplayName -Service $Service)] assignment '$($ListedAssignment.displayName)' details not read: $($_.Exception.Message)"
                 New-PermissionAuditRow -Service $Service -RecordType Coverage -Status Partial `
                     -Scope "Role: $RoleName; assignment: $($ListedAssignment.displayName) [$($ListedAssignment.id)]" -Details $_.Exception.Message
             }
@@ -3779,14 +4268,14 @@ function Get-PermissionAuditWebCollection
         $Current = [uri]$Uri
         if ($Current.Scheme -ne 'https' -or $Current.Host -ne $BaseUri.Host -or $Current.Port -ne 443 -or
             $Current.UserInfo -or -not $Current.AbsolutePath.StartsWith($AllowedPath, [System.StringComparison]::OrdinalIgnoreCase) -or
-            $Seen.ContainsKey($Uri)) { throw "Invalid or repeated $Service pagination URL." }
+            $Seen.ContainsKey($Uri)) { throw "Invalid or repeated $(Get-PermissionAuditDisplayName -Service $Service) pagination URL." }
         $Seen[$Uri] = $true
         $Response = Invoke-PermissionAuditRead -Service $Service -Operation $Uri -Action {
             $Token = Get-AzAccessToken -ResourceUrl $Audience -TenantId $Profile.Tenant.Id -DefaultProfile $Profile -ErrorAction Stop
             $TokenText = if ($Token.Token -is [System.Security.SecureString]) { [System.Net.NetworkCredential]::new('', $Token.Token).Password } else { [string]$Token.Token }
             try
             {
-                if (-not $TokenText) { throw "$Service authentication returned no access token." }
+                if (-not $TokenText) { throw "$(Get-PermissionAuditDisplayName -Service $Service) authentication returned no access token." }
                 $WebResponse = Invoke-WebRequest -UseBasicParsing -Method Get -Uri $Uri -MaximumRedirection 0 `
                     -Headers @{ Authorization = "Bearer $TokenText" } -ErrorAction Stop
                 [pscustomobject]@{ Body = $WebResponse.Content | ConvertFrom-Json -ErrorAction Stop; Headers = $WebResponse.Headers }
@@ -3794,11 +4283,11 @@ function Get-PermissionAuditWebCollection
             finally { $TokenText = $null; $Token = $null }
         }
         $Property = $Response.Body.PSObject.Properties[$CollectionProperty]
-        if ($null -eq $Property -or $null -eq $Property.Value) { throw "$Service returned an invalid $CollectionProperty collection." }
+        if ($null -eq $Property -or $null -eq $Property.Value) { throw "$(Get-PermissionAuditDisplayName -Service $Service) returned an invalid $CollectionProperty collection." }
         foreach ($Item in $Property.Value) { $Item }
         $NextLink = [string]$Response.Body.nextLink
         $Continuation = [string]$Response.Headers['X-MS-ContinuationToken']
-        if ($NextLink -and $Continuation) { throw "$Service returned ambiguous pagination instructions." }
+        if ($NextLink -and $Continuation) { throw "$(Get-PermissionAuditDisplayName -Service $Service) returned ambiguous pagination instructions." }
         if ($Continuation)
         {
             $Separator = if ($BaseUri.Query) { '&' } else { '?' }
@@ -4237,7 +4726,7 @@ function Confirm-PermissionAuditModuleSetup
 
 function Initialize-PermissionAuditModules
 {
-    param([object[]]$Modules)
+    param([object[]]$Modules, [switch]$AllowInstall)
 
     foreach ($Module in @(Get-PermissionAuditModuleStatus -Modules $Modules))
     {
@@ -4245,6 +4734,10 @@ function Initialize-PermissionAuditModules
         {
             if ($Module.NeedsInstall)
             {
+                if (-not $AllowInstall)
+                {
+                    throw 'The module is no longer available. Rerun the audit to review and approve installation of missing modules.'
+                }
                 if (-not (Get-Command Install-Module -ErrorAction SilentlyContinue))
                 {
                     throw 'Install-Module is unavailable. Install PowerShellGet using your approved administrative process, then retry.'
@@ -4348,6 +4841,7 @@ function Receive-PermissionAuditMessages
     while ($Messages.TryDequeue([ref]$Message))
     {
         if ($Message.Kind -eq 'Progress') { Set-PermissionAuditProgress -Message $Message.Message }
+        elseif ($Message.Kind -eq 'Diagnostic') { Add-SessionDiagnostic -Kind $Message.DiagnosticKind -Entry $Message.Entry }
         elseif ($Message.Kind -eq 'Rows')
         {
             foreach ($Row in @($Message.Rows)) { $Script:PermissionAuditLiveRows.Add($Row) }
@@ -4381,6 +4875,7 @@ function Invoke-PermissionAuditBackground
     {
         $State = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
         $Dependencies = @('Write-UiLog', 'Get-GraphContext', 'Get-GraphConnectionDetails', 'Get-GraphRequestLogUri',
+            'Get-DiagnosticContext', 'Add-SessionDiagnostic',
             'Invoke-LoggedGraphRequest', 'Invoke-PimGraphRequest', 'Get-GraphCollection',
             'Get-EntraRoleReportRows', 'Get-EntraRoleEligibilityReportRows')
         foreach ($Function in @(Get-Command -CommandType Function | Where-Object { $_.Name -like '*PermissionAudit*' -or $_.Name -in $Dependencies }))
@@ -4460,6 +4955,8 @@ function Get-PermissionAuditData
     $Script:IntuneRoleInventory = [System.Collections.Generic.List[object]]::new()
     $Script:ReportApiRequests = [System.Collections.Generic.List[object]]::new()
     $Script:CaptureReportApi = $true
+    $Script:AuditAccount = $Context.Account
+    $Script:AuditTenant = $Context.TenantId
     try
     {
         if ($Context.Environment -ne 'Global') { throw 'Cross-service audit currently supports the public/global cloud only.' }
@@ -4503,6 +5000,7 @@ function Get-PermissionAuditData
                 ApiRequests = $Script:ReportApiRequests.ToArray()
                 GroupCount = $Groups.Count
                 Services = $Services
+                ServiceFindings = @($SortedRows | Where-Object { $_.Service -in $Services })
                 PurviewRoles = @($Script:PurviewRoleInventory.ToArray() | Sort-Object RoleGroup, MemberName, DirectoryObjectId -Unique)
                 AzureIAMAssignments = @($Script:AzureIAMInventory.ToArray() | Sort-Object TenantId, SubscriptionName, ScopeType, ScopeName, RoleDefinitionName, DisplayName)
                 IntuneRoleAssignments = @($Script:IntuneRoleInventory.ToArray() | Sort-Object RoleName, AssignmentName, MemberName)
@@ -4522,8 +5020,8 @@ function Invoke-PermissionAuditCollectors
     foreach ($Service in $Services)
     {
         $Script:PermissionAuditLogContext = $Service
-        Write-UiLog "Permission audit: collecting $Service."
-        Set-PermissionAuditProgress "Scanning dashboard/admin center: $Service..."
+        Write-UiLog "Permission audit: collecting $(Get-PermissionAuditDisplayName -Service $Service)."
+        Set-PermissionAuditProgress "Scanning dashboard/admin center: $(Get-PermissionAuditDisplayName -Service $Service)..."
         try
         {
             $Scopes = switch ($Service)
@@ -4571,7 +5069,7 @@ function Invoke-PermissionAuditCollectors
                         if (-not $Profile) { $Profile = Connect-PermissionAuditAzure -Context $Context }
                         Get-PermissionAuditPowerPlatformRows -Groups $Groups -Profile $Profile
                     }
-                    default { throw "Unsupported permission audit service: $Service" }
+                    default { throw "Unsupported permission audit service: $(Get-PermissionAuditDisplayName -Service $Service)" }
                 }
             )
             Send-PermissionAuditLiveRows -Rows $Findings
@@ -4598,7 +5096,7 @@ function Invoke-PermissionAuditCollectors
         }
         catch
         {
-            Write-UiLog "Permission audit [$Service] not audited: $($_.Exception.Message)"
+            Write-UiLog "Permission audit [$(Get-PermissionAuditDisplayName -Service $Service)] not audited: $($_.Exception.Message)"
             New-PermissionAuditRow -Service $Service -RecordType Coverage -Status 'Not audited' -Scope 'Collector' -Details $_.Exception.Message
         }
     }
@@ -4626,7 +5124,7 @@ function Invoke-CrossServicePermissionAudit
         Assert-GraphReady
         $Services = @($Script:PermissionAuditServiceBoxes | Where-Object { $_.Checked } | ForEach-Object { [string]$_.Tag })
         if ($Services.Count -eq 0) { throw 'Select at least one service to audit.' }
-        $Prompt = "This read-only audit uses Graph beta to discover ALL PIM-managed groups. Defender, Cloud PC, DevOps Graph, Purview metadata policies and Power Platform RBAC also use beta/preview APIs. These APIs can change; Graph beta is not production-supported.`r`n`r`nDevOps and Purview governance are limited to explicitly entered endpoints. Additional service sign-ins and admin consent may be required. Missing/unsupported coverage will be exported, not treated as no access. Service connections remain open in this PowerShell process; Graph Disconnect does not close them.`r`n`r`nContinue?"
+        $Prompt = "This read-only audit uses Graph beta to discover ALL PIM-managed groups. Defender, Cloud PC, DevOps Graph, Purview metadata policies and Power Platform role assignments also use beta/preview APIs. These APIs can change; Graph beta is not production-supported.`r`n`r`nDevOps and Purview governance are limited to explicitly entered endpoints. Additional service sign-ins and admin consent may be required. Missing/unsupported coverage will be exported, not treated as no access. Service connections remain open in this PowerShell process; Graph Disconnect does not close them.`r`n`r`nContinue?"
         if ([System.Windows.Forms.MessageBox]::Show($Script:MainForm, $Prompt, 'Confirm cross-service audit',
             [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning) -ne [System.Windows.Forms.DialogResult]::Yes)
         {
@@ -4642,19 +5140,23 @@ function Invoke-CrossServicePermissionAudit
         Set-PermissionAuditProgress 'Checking selected-service modules...'
         $ModuleStatus = @(Invoke-PermissionAuditBackground -Operation CheckModules -Parameters @{ Modules = $Modules })
         foreach ($Module in $ModuleStatus) { Write-UiLog "Permission audit module $($Module.Name): $($Module.Status)." }
-        if (@($ModuleStatus | Where-Object { $_.NeedsImport }).Count -gt 0)
+        $NeedsInstall = @($ModuleStatus | Where-Object { $_.NeedsInstall }).Count -gt 0
+        if ($NeedsInstall)
         {
             if (-not (Confirm-PermissionAuditModuleSetup -Modules $ModuleStatus))
             {
-                Set-PermissionAuditProgress 'Audit cancelled: module installation/loading was not approved.'
+                Set-PermissionAuditProgress 'Audit cancelled: missing-module installation was not approved.'
                 Write-UiLog $Script:PermissionAuditStatus.Text
                 return
             }
-            Invoke-PermissionAuditBackground -Operation PrepareModules -Parameters @{ Modules = $Modules } | Out-Null
+        }
+        if (@($ModuleStatus | Where-Object { $_.NeedsImport }).Count -gt 0)
+        {
+            Invoke-PermissionAuditBackground -Operation PrepareModules -Parameters @{ Modules = $Modules; AllowInstall = $NeedsInstall } | Out-Null
         }
         $Script:PermissionAuditLiveRows = [System.Collections.Generic.List[object]]::new()
         Update-PermissionAuditLiveGrid
-        Write-UiLog "Permission audit selected services: $($Services -join '; ')."
+        Write-UiLog "Permission audit selected services: $(@($Services | ForEach-Object { Get-PermissionAuditDisplayName -Service $_ }) -join '; ')."
         $Parameters = @{
             Context = Get-GraphContext
             Services = $Services
@@ -4688,6 +5190,7 @@ function Invoke-CrossServicePermissionAudit
         $Script:AuditBrowseButton.Enabled = $true
         $ConnectionGroup.Enabled = $ConnectionGroupWasEnabled
         $Script:MainForm.UseWaitCursor = $false
+        Update-PermissionAuditExportState
     }
 }
 
@@ -4699,6 +5202,38 @@ function Invoke-CrossServicePermissionAudit
 # ==================================================
 # MARK: Audit Export Paths, Confirmation, and Output
 # ==================================================
+
+function Set-AuditLogDestination
+{
+    param([string]$Path)
+    if ($Script:MainForm.UseWaitCursor) { throw 'Wait for the current operation to finish before changing the audit log destination.' }
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not [System.IO.Path]::IsPathRooted($Path))
+    {
+        throw 'Enter an absolute path ending in .log.'
+    }
+    $Root = [System.IO.Path]::GetPathRoot($Path)
+    if ($Root -eq '\' -or $Root -match '^[A-Za-z]:$') { throw 'Enter an absolute path ending in .log.' }
+    $Path = [System.IO.Path]::GetFullPath($Path.Trim())
+    if ([System.IO.Path]::GetExtension($Path) -ne '.log') { throw 'The audit file must have a .log extension.' }
+    if (-not [System.IO.Directory]::Exists([System.IO.Path]::GetDirectoryName($Path))) { throw 'The audit log directory does not exist.' }
+    if ($Path -eq $Script:AuditPath) { return }
+    if ([System.IO.File]::Exists($Path) -and [System.Windows.Forms.MessageBox]::Show(
+        $Script:MainForm, 'This log file already exists. Append audit records to it without overwriting?',
+        'Confirm audit log', [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Warning
+    ) -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+
+    $PreviousPath = $Script:AuditPath
+    Write-UiLog "Audit destination change requested for '$Path'."
+    $Script:AuditPath = $Path
+    try { Write-UiLog -Message "Audit destination selected. Earlier events remain in '$PreviousPath'." -Required }
+    catch
+    {
+        $Script:AuditPath = $PreviousPath
+        throw
+    }
+}
+
 
 function Get-PermissionAuditExportTargets
 {
@@ -4728,10 +5263,55 @@ function Confirm-PermissionAuditExportOverwrite
 }
 
 
+function Select-PermissionAuditExportAction
+{
+    param([string[]]$Paths, [switch]$AllowAppend)
+    if (-not $AllowAppend)
+    {
+        if (Confirm-PermissionAuditExportOverwrite -Paths $Paths) { return 'Replace' }
+        return 'Cancel'
+    }
+    $Result = [System.Windows.Forms.MessageBox]::Show($Script:MainForm,
+        "An audit workbook already exists.`r`n`r`nYes: Append/update the latest scan sheets; preserve other audit sheets.`r`nNo: Replace the entire workbook.`r`nCancel: Leave the file unchanged.`r`n`r`n$($Paths -join "`r`n")",
+        'Export | Append Audit', [System.Windows.Forms.MessageBoxButtons]::YesNoCancel,
+        [System.Windows.Forms.MessageBoxIcon]::Question)
+    if ($Result -eq [System.Windows.Forms.DialogResult]::Yes) { return 'Append' }
+    if ($Result -eq [System.Windows.Forms.DialogResult]::No) { return 'Replace' }
+    return 'Cancel'
+}
+
+
+function Update-PermissionAuditExportState
+{
+    if ($null -eq $Script:PermissionAuditExportButton) { return }
+    $HasAudit = $null -ne $Script:PermissionAuditDiagnostics -and @($Script:PermissionAuditRows).Count -gt 0
+    $HasAssignments = $Script:AssignmentReportSnapshots -and $Script:AssignmentReportSnapshots.Count -gt 0
+    $Script:PermissionAuditExportButton.Enabled = -not $Script:MainForm.UseWaitCursor -and ($HasAudit -or $HasAssignments)
+}
+
+
 function Export-CrossServicePermissionAudit
 {
     if ($Script:MainForm.UseWaitCursor) { throw 'Wait for the current operation to finish before exporting.' }
-    if (-not $Script:PermissionAuditDiagnostics -or @($Script:PermissionAuditRows).Count -eq 0) { throw 'Run the permission audit before exporting.' }
+    $HasAudit = $null -ne $Script:PermissionAuditDiagnostics -and @($Script:PermissionAuditRows).Count -gt 0
+    $Diagnostics = $Script:PermissionAuditDiagnostics
+    if (-not $HasAudit)
+    {
+        $Snapshot = @('AllEligible', 'Permanent', 'OneEligible', 'EntraRoles') | ForEach-Object {
+            if ($Script:AssignmentReportSnapshots) { $Script:AssignmentReportSnapshots[$_] }
+        } | Where-Object { $null -ne $_ } | Select-Object -First 1
+        if ($null -eq $Snapshot) { throw 'Run an assignment report or Permission Audit before exporting.' }
+        $Connection = if ($Snapshot.Connection) { $Snapshot.Connection } else { [pscustomobject]@{ TenantId = $Snapshot.TenantId } }
+        $Diagnostics = [pscustomobject]@{
+            ReportMode = 'CrossServicePermissions'
+            CompletedUtc = $Snapshot.CompletedUtc
+            Connection = $Connection
+            Services = @()
+            ApiRequests = @()
+            ServiceConnections = @()
+            Coverage = @()
+        }
+    }
     $Targets = Get-PermissionAuditExportTargets -Path $Script:PermissionAuditExportPathBox.Text
     $Directory = [System.IO.Path]::GetDirectoryName($Targets.Path)
     if (-not [System.IO.Directory]::Exists($Directory))
@@ -4740,12 +5320,31 @@ function Export-CrossServicePermissionAudit
         [void](New-Item -Path $Directory -ItemType Directory -ErrorAction Stop)
     }
     $Existing = @(@($Targets.Path, $Targets.DiagnosticsPath) | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
-    if ($Existing.Count -gt 0 -and -not (Confirm-PermissionAuditExportOverwrite -Paths $Existing)) { return }
-    $IncludeAzure = @($Script:PermissionAuditDiagnostics.Services) -contains 'Azure resource RBAC'
-    $RoleSummaryRows = @(Get-PermissionAuditRoleSummaryRows -Rows @($Script:PermissionAuditRows) -IncludeAzure:$IncludeAzure `
-        -AzureInventory @($Script:PermissionAuditDiagnostics.AzureIAMAssignments) -AzureTenantId $Script:PermissionAuditDiagnostics.Connection.TenantId)
-    Write-AssignmentReportFile -Path $Targets.Path -Rows $RoleSummaryRows -Diagnostics $Script:PermissionAuditDiagnostics
-    Write-UiLog "Cross-service RBAC summary exported to '$($Targets.Path)' ($($RoleSummaryRows.Count) rows; one role/access assignment per row, plus groups without matching assignments)."
+    $IncludeAzure = @($Diagnostics.Services) -contains 'Azure resource RBAC'
+    $Snapshots = @{}
+    foreach ($Mode in @('AllEligible', 'Permanent', 'OneEligible', 'EntraRoles'))
+    {
+        $Snapshot = if ($Script:AssignmentReportSnapshots) { $Script:AssignmentReportSnapshots[$Mode] } else { $null }
+        if ($null -eq $Snapshot) { continue }
+        if ([string]::IsNullOrWhiteSpace($Snapshot.TenantId) -or $Snapshot.TenantId -ne [string]$Diagnostics.Connection.TenantId)
+        {
+            throw "The $Mode assignment scan is from a different or unknown tenant. Reconnect and rerun the scans before exporting."
+        }
+        $Snapshots[$Mode] = $Snapshot
+    }
+    $Action = if ($Existing.Count -gt 0) {
+        Select-PermissionAuditExportAction -Paths $Existing -AllowAppend:([System.IO.Path]::GetExtension($Targets.Path) -eq '.xlsx')
+    } else { 'Replace' }
+    if ($Action -eq 'Cancel') { return }
+    if ($Action -notin @('Append', 'Replace')) { throw "Unknown audit export action: $Action" }
+    $RoleSummaryRows = @(if ($HasAudit) {
+        Get-PermissionAuditRoleSummaryRows -Rows @($Script:PermissionAuditRows) -IncludeAzure:$IncludeAzure `
+            -AzureInventory @($Diagnostics.AzureIAMAssignments) -AzureTenantId $Diagnostics.Connection.TenantId
+    })
+    $ExportDiagnostics = $Diagnostics | Select-Object -Property *
+    $ExportDiagnostics | Add-Member -NotePropertyName AssignmentReports -NotePropertyValue $Snapshots -Force
+    Write-AssignmentReportFile -Path $Targets.Path -Rows @($RoleSummaryRows) -Diagnostics $ExportDiagnostics -AssignmentReports $Snapshots -Append:($Action -eq 'Append')
+    Write-UiLog "Audit export $Action completed: '$($Targets.Path)' ($($Snapshots.Count) assignment scan(s); $(@($RoleSummaryRows).Count) current role-assignment summary rows)."
 }
 
 # ==================================================
@@ -4835,6 +5434,7 @@ function Show-AddEligibleMembers
         $Dialog.Controls.Add($CancelButton)
         $Dialog.AcceptButton = $SubmitButton
         $Dialog.CancelButton = $CancelButton
+        if ($Script:DarkMode) { Set-UiTheme -Control $Dialog -Dark $true }
 
         while ($true)
         {
@@ -4868,6 +5468,7 @@ function Show-AddEligibleMembers
                 [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning) -ne [System.Windows.Forms.DialogResult]::Yes) { return }
 
             $Script:ReportGroupBox.Text = $Group.id
+            $Script:AssignmentReportSnapshots = @{}
             $Script:ReportRows = @()
             $Script:ReportMode = $null
             $Script:ReportDiagnostics = $null
@@ -4906,6 +5507,7 @@ function Show-AddEligibleMembers
             $ConnectionGroup.Enabled = $true
             $Script:AuditBrowseButton.Enabled = $true
             $Script:MainForm.UseWaitCursor = $false
+            Update-PermissionAuditExportState
         }
     }
     finally { $Dialog.Dispose() }
@@ -5095,7 +5697,7 @@ function Request-MemberRemovalScopes
     if ($null -eq $Context -or $Context.Account -ne $OriginalAccount -or $Context.TenantId -ne $OriginalTenant)
     {
         $Script:ConnectionStatusLabel.Text = 'Connection changed; check connection'
-        $Script:ConnectionStatusLabel.ForeColor = [System.Drawing.Color]::DarkOrange
+        Set-UiStatusColor -Control $Script:ConnectionStatusLabel -Color ([System.Drawing.Color]::DarkOrange)
         throw 'The Graph account or tenant changed during sign-in. Check the connection and start again.'
     }
     [void](Test-GraphConnection)
@@ -5146,6 +5748,7 @@ function Show-RemoveMembers
         $Dialog.Controls.Add($CancelButton)
         $Dialog.AcceptButton = $SubmitButton
         $Dialog.CancelButton = $CancelButton
+        if ($Script:DarkMode) { Set-UiTheme -Control $Dialog -Dark $true }
         while ($true)
         {
             if ($Dialog.ShowDialog($Script:MainForm) -ne [System.Windows.Forms.DialogResult]::OK) { return }
@@ -5219,10 +5822,12 @@ function Show-RemoveMembers
                 Set-UiButtonStyle -Button $Cancel
                 $Review.Controls.Add($Cancel)
                 $Review.CancelButton = $Cancel
+                if ($Script:DarkMode) { Set-UiTheme -Control $Review -Dark $true }
                 if ($Review.ShowDialog($Script:MainForm) -ne [System.Windows.Forms.DialogResult]::Yes) { return }
             }
             finally { $Review.Dispose() }
             $Script:ReportGroupBox.Text = $Group.id
+            $Script:AssignmentReportSnapshots = @{}
             $Script:ReportRows = @()
             $Script:ReportMode = $null
             $Script:ReportGrid.Rows.Clear()
@@ -5244,6 +5849,7 @@ function Show-RemoveMembers
             $ConnectionGroup.Enabled = $true
             $Script:AuditBrowseButton.Enabled = $true
             $Script:MainForm.UseWaitCursor = $false
+            Update-PermissionAuditExportState
         }
     }
     finally { $Dialog.Dispose() }
@@ -5690,6 +6296,7 @@ function Invoke-BulkCreate
         return
     }
  
+    $Script:AssignmentReportSnapshots = @{}
     $Results = [System.Collections.Generic.List[System.Object]]::new()
     $Script:BulkCreateButton.Enabled = $false
     $Script:TabControl.Enabled = $false
@@ -5738,6 +6345,7 @@ function Invoke-BulkCreate
         $Script:AuditBrowseButton.Enabled = $true
         $Script:BulkCreateButton.Enabled = ($Script:BulkRows.Count -gt 0)
         $Script:MainForm.UseWaitCursor = $false
+        Update-PermissionAuditExportState
     }
 }
  
@@ -5784,6 +6392,7 @@ function Show-HelpWindow
     $HelpTextBox.BackColor = [System.Drawing.Color]::White
     $HelpTextBox.Text = $Script:HelpContent
     $HelpWindow.Controls.Add($HelpTextBox)
+    if ($Script:DarkMode) { Set-UiTheme -Control $HelpWindow -Dark $true }
     $HelpWindow.Add_FormClosed({ $Script:HelpWindow = $null })
     $Script:HelpWindow = $HelpWindow
     $HelpWindow.Show($Script:MainForm) | Out-Null
@@ -5947,25 +6556,228 @@ function Set-UiButtonStyle
     param
     (
         [System.Windows.Forms.Button]$Button,
-        [System.Boolean]$Primary = $false
+        [System.Boolean]$Primary = $false,
+        [System.Drawing.Color]$AccentColor = [System.Drawing.Color]::FromArgb(30, 94, 85),
+        [System.Boolean]$Dark = $false
     )
  
+    $PreviousHandler = $Button.PSObject.Properties['UiButtonStateHandler']
+    if ($PreviousHandler) { $Button.Remove_EnabledChanged($PreviousHandler.Value) }
+    $Button | Add-Member -NotePropertyName UiButtonPrimary -NotePropertyValue $Primary -Force
+    $Button | Add-Member -NotePropertyName UiButtonAccent -NotePropertyValue $AccentColor -Force
     $Button.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $Button.UseVisualStyleBackColor = $false
-    $Button.Cursor = [System.Windows.Forms.Cursors]::Hand
-    $Button.FlatAppearance.BorderSize = 1
-    if ($Primary)
+    $Button.FlatAppearance.BorderSize = 2
+    $StateHandler = [System.EventHandler]{
+        param($Sender, $EventArgs)
+        if ($Sender.Enabled)
+        {
+            if ($Dark)
+            {
+                $DarkAccent = if ($AccentColor.ToArgb() -eq [System.Drawing.Color]::DarkRed.ToArgb()) {
+                    [System.Drawing.Color]::FromArgb(255, 190, 185)
+                } elseif ($AccentColor.ToArgb() -eq [System.Drawing.Color]::DarkGreen.ToArgb()) {
+                    [System.Drawing.Color]::FromArgb(174, 230, 190)
+                } else { [System.Drawing.Color]::FromArgb(195, 220, 214) }
+                $Sender.BackColor = if ($Primary) { [System.Drawing.Color]::FromArgb(30, 94, 85) } else { [System.Drawing.Color]::FromArgb(48, 57, 67) }
+                $Sender.ForeColor = if ($Primary) { [System.Drawing.Color]::White } else { $DarkAccent }
+                $Sender.FlatAppearance.BorderColor = $DarkAccent
+                $Sender.FlatAppearance.MouseOverBackColor = if ($Primary) { [System.Drawing.Color]::FromArgb(25, 82, 74) } else { [System.Drawing.Color]::FromArgb(59, 70, 81) }
+                $Sender.FlatAppearance.MouseDownBackColor = if ($Primary) { [System.Drawing.Color]::FromArgb(20, 70, 64) } else { [System.Drawing.Color]::FromArgb(71, 83, 95) }
+            }
+            else
+            {
+                $Sender.BackColor = if ($Primary) { $AccentColor } else { [System.Drawing.Color]::FromArgb(245, 245, 242) }
+                $Sender.ForeColor = if ($Primary) { [System.Drawing.Color]::White } else { $AccentColor }
+                $Sender.FlatAppearance.BorderColor = $AccentColor
+                $Sender.FlatAppearance.MouseOverBackColor = if ($Primary) {
+                    [System.Windows.Forms.ControlPaint]::Dark($AccentColor, 0.1)
+                } else { [System.Drawing.Color]::FromArgb(231, 234, 229) }
+                $Sender.FlatAppearance.MouseDownBackColor = if ($Primary) {
+                    [System.Windows.Forms.ControlPaint]::Dark($AccentColor, 0.2)
+                } else { [System.Drawing.Color]::FromArgb(215, 222, 215) }
+            }
+            $Sender.Cursor = [System.Windows.Forms.Cursors]::Hand
+        }
+        else
+        {
+            $Sender.BackColor = [System.Drawing.Color]::FromArgb(227, 230, 234)
+            $Sender.ForeColor = [System.Drawing.Color]::FromArgb(107, 114, 128)
+            $Sender.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(196, 202, 210)
+            $Sender.FlatAppearance.MouseOverBackColor = $Sender.BackColor
+            $Sender.FlatAppearance.MouseDownBackColor = $Sender.BackColor
+            $Sender.Cursor = [System.Windows.Forms.Cursors]::Default
+        }
+    }.GetNewClosure()
+    $Button | Add-Member -NotePropertyName UiButtonStateHandler -NotePropertyValue $StateHandler -Force
+    $Button.Add_EnabledChanged($StateHandler)
+    $StateHandler.Invoke($Button, [System.EventArgs]::Empty)
+}
+
+
+function Set-UiStatusColor
+{
+    param([System.Windows.Forms.Control]$Control, [System.Drawing.Color]$Color)
+    if ($Script:DarkMode)
     {
-        $Button.BackColor = [System.Drawing.Color]::FromArgb(36, 92, 176)
-        $Button.ForeColor = [System.Drawing.Color]::White
-        $Button.FlatAppearance.BorderColor = $Button.BackColor
+        if ($Control.PSObject.Properties['UiLightTheme']) { $Control.UiLightTheme.ForeColor = $Color }
+        $DarkColor = if ($Color.ToArgb() -eq [System.Drawing.Color]::DarkRed.ToArgb()) {
+            [System.Drawing.Color]::FromArgb(255, 190, 185)
+        } elseif ($Color.ToArgb() -eq [System.Drawing.Color]::DarkOrange.ToArgb()) {
+            [System.Drawing.Color]::FromArgb(255, 211, 146)
+        } elseif ($Color.ToArgb() -eq [System.Drawing.Color]::DarkGreen.ToArgb()) {
+            [System.Drawing.Color]::FromArgb(174, 230, 190)
+        } else { [System.Drawing.Color]::FromArgb(238, 242, 247) }
+        if ($Control.PSObject.Properties['UiDarkEnabledHandler'])
+        {
+            $Control.UiDarkForeColor = $DarkColor
+            $Control.UiDarkEnabledHandler.Invoke($Control, [System.EventArgs]::Empty)
+        }
+        else { $Control.ForeColor = $DarkColor }
     }
-    else
+    else { $Control.ForeColor = $Color }
+}
+
+
+function Update-UiTabBackground
+{
+    param([System.Windows.Forms.TabControl]$TabControl, [System.Windows.Forms.Panel]$Panel, [bool]$Dark)
+
+    if (-not $Dark -or $TabControl.Width -le 0 -or $TabControl.Height -le 0)
     {
-        $Button.BackColor = [System.Drawing.Color]::White
-        $Button.ForeColor = [System.Drawing.Color]::FromArgb(37, 52, 74)
-        $Button.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(194, 205, 220)
+        $Panel.Visible = $false
+        return
     }
+
+    $Right = 0
+    for ($Index = 0; $Index -lt $TabControl.TabCount; $Index++)
+    {
+        $Bounds = $TabControl.GetTabRect($Index)
+        if ($Bounds.Left -lt 0 -or $Bounds.Right -gt $TabControl.ClientSize.Width)
+        {
+            $Panel.Visible = $false
+            return
+        }
+        $Right = [Math]::Max($Right, $Bounds.Right)
+    }
+    $Right += 2
+    $ScrollWidth = 2 * [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth + 4
+    if ($TabControl.TabCount -eq 0 -or $TabControl.ClientSize.Width - $Right -le $ScrollWidth)
+    {
+        $Panel.Visible = $false
+        return
+    }
+    # Keep the overlay outside the tabs and page, and leave native overflow navigation unobstructed.
+    $Panel.SetBounds($TabControl.Left + $Right, $TabControl.Top,
+        $TabControl.ClientSize.Width - $Right, $TabControl.DisplayRectangle.Top)
+    $Panel.BringToFront()
+    $Panel.Visible = $true
+}
+
+
+function Set-UiTheme
+{
+    param([System.Windows.Forms.Control]$Control, [bool]$Dark)
+
+    if ($Control -is [System.Windows.Forms.DateTimePicker]) { return }
+    if ($Dark)
+    {
+        $State = @{
+            BackColor = $Control.BackColor
+            ForeColor = $Control.ForeColor
+        }
+        if ($Control -is [System.Windows.Forms.DataGridView])
+        {
+            $State.BackgroundColor = $Control.BackgroundColor
+            $State.GridColor = $Control.GridColor
+            $State.EnableHeadersVisualStyles = $Control.EnableHeadersVisualStyles
+            $State.DefaultCellStyle = $Control.DefaultCellStyle.Clone()
+            $State.AlternatingRowsDefaultCellStyle = $Control.AlternatingRowsDefaultCellStyle.Clone()
+            $State.ColumnHeadersDefaultCellStyle = $Control.ColumnHeadersDefaultCellStyle.Clone()
+        }
+        if ($Control -is [System.Windows.Forms.CheckBox]) { $State.UseVisualStyleBackColor = $Control.UseVisualStyleBackColor }
+        $Control | Add-Member -NotePropertyName UiLightTheme -NotePropertyValue $State -Force
+        if ($Control -is [System.Windows.Forms.Button] -and $Control.PSObject.Properties['UiButtonPrimary'])
+        {
+            Set-UiButtonStyle -Button $Control -Primary $Control.UiButtonPrimary -AccentColor $Control.UiButtonAccent -Dark $true
+        }
+        else
+        {
+            $Control.BackColor = if ($Control -is [System.Windows.Forms.TextBoxBase] -or
+                $Control -is [System.Windows.Forms.ComboBox] -or $Control -is [System.Windows.Forms.NumericUpDown]) {
+                [System.Drawing.Color]::FromArgb(45, 52, 63)
+            } elseif ($State.BackColor.ToArgb() -eq [System.Drawing.Color]::FromArgb(255, 242, 242).ToArgb()) {
+                [System.Drawing.Color]::FromArgb(74, 40, 43)
+            } else { [System.Drawing.Color]::FromArgb(30, 36, 45) }
+            Set-UiStatusColor -Control $Control -Color $State.ForeColor
+            if ($Control -is [System.Windows.Forms.Label] -or $Control -is [System.Windows.Forms.CheckBox] -or
+                $Control -is [System.Windows.Forms.GroupBox] -or $Control -is [System.Windows.Forms.TextBoxBase] -or
+                $Control -is [System.Windows.Forms.ComboBox] -or $Control -is [System.Windows.Forms.NumericUpDown])
+            {
+                if ($Control -is [System.Windows.Forms.CheckBox]) { $Control.UseVisualStyleBackColor = $false }
+                $Control | Add-Member -NotePropertyName UiDarkBackColor -NotePropertyValue $Control.BackColor -Force
+                $Control | Add-Member -NotePropertyName UiDarkForeColor -NotePropertyValue $Control.ForeColor -Force
+                $EnabledHandler = [System.EventHandler]{
+                    param($Sender, $EventArgs)
+                    if ($Sender.Enabled)
+                    {
+                        $Sender.BackColor = $Sender.UiDarkBackColor
+                        $Sender.ForeColor = $Sender.UiDarkForeColor
+                    }
+                    else
+                    {
+                        $Sender.BackColor = [System.Drawing.Color]::FromArgb(245, 245, 242)
+                        $Sender.ForeColor = [System.Drawing.Color]::FromArgb(70, 70, 70)
+                    }
+                }
+                $Control | Add-Member -NotePropertyName UiDarkEnabledHandler -NotePropertyValue $EnabledHandler -Force
+                $Control.Add_EnabledChanged($EnabledHandler)
+                $EnabledHandler.Invoke($Control, [System.EventArgs]::Empty)
+            }
+        }
+        if ($Control -is [System.Windows.Forms.DataGridView])
+        {
+            $Control.BackgroundColor = [System.Drawing.Color]::FromArgb(30, 36, 45)
+            $Control.GridColor = [System.Drawing.Color]::FromArgb(104, 119, 136)
+            $Control.EnableHeadersVisualStyles = $false
+            foreach ($Style in @($Control.DefaultCellStyle, $Control.AlternatingRowsDefaultCellStyle, $Control.ColumnHeadersDefaultCellStyle))
+            {
+                $Style.BackColor = [System.Drawing.Color]::FromArgb(37, 44, 54)
+                $Style.ForeColor = [System.Drawing.Color]::FromArgb(238, 242, 247)
+                $Style.SelectionBackColor = [System.Drawing.Color]::FromArgb(38, 77, 117)
+                $Style.SelectionForeColor = [System.Drawing.Color]::White
+            }
+            $Control.AlternatingRowsDefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(46, 54, 65)
+            $Control.ColumnHeadersDefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(54, 65, 78)
+        }
+    }
+    elseif ($Control.PSObject.Properties['UiLightTheme'])
+    {
+        $State = $Control.UiLightTheme
+        if ($Control.PSObject.Properties['UiDarkEnabledHandler'])
+        {
+            $Control.Remove_EnabledChanged($Control.UiDarkEnabledHandler)
+            $Control.PSObject.Properties.Remove('UiDarkEnabledHandler')
+        }
+        $Control.BackColor = $State.BackColor
+        $Control.ForeColor = $State.ForeColor
+        if ($Control -is [System.Windows.Forms.CheckBox]) { $Control.UseVisualStyleBackColor = $State.UseVisualStyleBackColor }
+        if ($Control -is [System.Windows.Forms.Button] -and $Control.PSObject.Properties['UiButtonPrimary'])
+        {
+            Set-UiButtonStyle -Button $Control -Primary $Control.UiButtonPrimary -AccentColor $Control.UiButtonAccent
+        }
+        if ($Control -is [System.Windows.Forms.DataGridView])
+        {
+            $Control.BackgroundColor = $State.BackgroundColor
+            $Control.GridColor = $State.GridColor
+            $Control.EnableHeadersVisualStyles = $State.EnableHeadersVisualStyles
+            $Control.DefaultCellStyle = $State.DefaultCellStyle
+            $Control.AlternatingRowsDefaultCellStyle = $State.AlternatingRowsDefaultCellStyle
+            $Control.ColumnHeadersDefaultCellStyle = $State.ColumnHeadersDefaultCellStyle
+        }
+    }
+    foreach ($Child in $Control.Controls) { Set-UiTheme -Control $Child -Dark $Dark }
+    if ($Control -is [System.Windows.Forms.TabControl]) { $Control.Invalidate() }
 }
  
 # ======================================================================
@@ -6012,6 +6824,12 @@ $HeaderTitle.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawi
 $HeaderTitle.ForeColor = [System.Drawing.Color]::White
 $HeaderSubtitle = Add-UiLabel -Parent $HeaderPanel -Text 'Microsoft Entra groups and privileged access' -X 20 -Y 34 -Width 500 -Height 18
 $HeaderSubtitle.ForeColor = [System.Drawing.Color]::FromArgb(194, 208, 228)
+$ThemeButton = New-Object System.Windows.Forms.Button
+$ThemeButton.Text = 'Dark mode'
+$ThemeButton.Location = New-Object System.Drawing.Point(735, 15)
+$ThemeButton.Size = New-Object System.Drawing.Size(115, 30)
+$ThemeButton.Anchor = 'Top, Right'
+$HeaderPanel.Controls.Add($ThemeButton)
 $HelpButton = New-Object System.Windows.Forms.Button
 $HelpButton.Text = 'How to use'
 $HelpButton.Location = New-Object System.Drawing.Point(860, 15)
@@ -6083,8 +6901,10 @@ $Script:TabControl.DrawMode = [System.Windows.Forms.TabDrawMode]::OwnerDrawFixed
 $Script:TabControl.Add_DrawItem({
     param($Sender, $EventArgs)
     $Selected = $EventArgs.Index -eq $Sender.SelectedIndex
-    $Background = if ($Selected) { [System.Drawing.Color]::FromArgb(36, 92, 176) } else { [System.Drawing.Color]::FromArgb(231, 237, 246) }
-    $Foreground = if ($Selected) { [System.Drawing.Color]::White } else { [System.Drawing.Color]::FromArgb(37, 52, 74) }
+    $Background = if ($Selected) { [System.Drawing.Color]::FromArgb(36, 92, 176) }
+        elseif ($Script:DarkMode) { [System.Drawing.Color]::FromArgb(54, 65, 78) }
+        else { [System.Drawing.Color]::FromArgb(231, 237, 246) }
+    $Foreground = if ($Selected -or $Script:DarkMode) { [System.Drawing.Color]::White } else { [System.Drawing.Color]::FromArgb(37, 52, 74) }
     $Brush = New-Object System.Drawing.SolidBrush($Background)
     $Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
     try
@@ -6106,8 +6926,20 @@ $Script:TabControl.Add_DrawItem({
         $Brush.Dispose()
     }
 })
-$Script:TabControl.Add_SelectedIndexChanged({ $Script:TabControl.Invalidate() })
+$Script:TabControl.Add_SelectedIndexChanged({
+    $Script:TabControl.Invalidate()
+    Update-UiTabBackground -TabControl $Script:TabControl -Panel $TabBackgroundPanel -Dark $Script:DarkMode
+    Update-PermissionAuditExportState
+})
 $Script:MainForm.Controls.Add($Script:TabControl)
+$TabBackgroundPanel = New-Object System.Windows.Forms.Panel
+$TabBackgroundPanel.BackColor = [System.Drawing.Color]::FromArgb(30, 36, 45)
+$TabBackgroundPanel.Visible = $false
+$Script:MainForm.Controls.Add($TabBackgroundPanel)
+$TabBackgroundPanel.BringToFront()
+$Script:TabControl.Add_SizeChanged({
+    Update-UiTabBackground -TabControl $Script:TabControl -Panel $TabBackgroundPanel -Dark $Script:DarkMode
+})
  
 # ============================================================
 # ^^^^^ Tab Navigation and Drawing Callbacks ^^^^^
@@ -6416,7 +7248,7 @@ $ReportEntraRolesButton.Text = 'Query Entra roles'
 $ReportEntraRolesButton.Location = New-Object System.Drawing.Point(347, 24)
 $ReportEntraRolesButton.Size = New-Object System.Drawing.Size(150, 32)
 $AllGroupsSection.Controls.Add($ReportEntraRolesButton)
-$ReportHint = Add-UiLabel -Parent $AllGroupsSection -Text 'Role-assignable groups only. Verify direct members and role scope.' -X 510 -Y 24 -Width 415 -Height 32
+$ReportHint = Add-UiLabel -Parent $AllGroupsSection -Text 'All eligible: PIM membership + group roles. Permanent: PIM groups.' -X 510 -Y 24 -Width 415 -Height 32
 $ReportHint.ForeColor = [System.Drawing.Color]::DimGray
 # ============================================================
 # ^^^^^ Assignment Layout and Query Controls ^^^^^
@@ -6444,10 +7276,10 @@ $Script:ReportGrid.RowHeadersVisible = $false
 $Script:ReportGrid.BackgroundColor = [System.Drawing.Color]::White
 $Script:ReportGrid.EnableHeadersVisualStyles = $false
 $Script:ReportGrid.ColumnHeadersDefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(231, 237, 246)
-foreach ($Column in @('GroupName', 'GroupId', 'Finding', 'Access', 'PrincipalName', 'UserPrincipalName', 'PrincipalId', 'PrincipalType', 'StartUtc', 'EndUtc', 'RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId'))
+foreach ($Column in @('GroupName', 'GroupId', 'Finding', 'Access', 'PrincipalName', 'UserPrincipalName', 'PrincipalId', 'PrincipalType', 'StartUtc', 'EndUtc', 'RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId', 'RoleFinding', 'RoleStartUtc', 'RoleEndUtc', 'Status', 'ActivationType', 'RoleDetails'))
 {
     [void]$Script:ReportGrid.Columns.Add($Column, $Column)
-    if ($Column -in @('RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId')) { $Script:ReportGrid.Columns[$Column].Visible = $false }
+    if ($Column -in @('RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId', 'RoleFinding', 'RoleStartUtc', 'RoleEndUtc', 'Status', 'ActivationType', 'RoleDetails')) { $Script:ReportGrid.Columns[$Column].Visible = $false }
 }
 $ReportLayout.Controls.Add($Script:ReportGrid, 0, 2)
 $ReportFooter = New-Object System.Windows.Forms.FlowLayoutPanel
@@ -6558,7 +7390,7 @@ foreach ($Service in $Script:PermissionAuditServices)
     $ServiceBox.UseVisualStyleBackColor = $false
     $ServiceBox.BackColor = $Script:PermissionAuditServiceList.BackColor
     $ServiceBox.Tag = $Service
-    $ServiceBox.AccessibleName = $Service
+    $ServiceBox.AccessibleName = Get-PermissionAuditDisplayName -Service $Service
     $ServiceRow.Tag = $ServiceBox
     $ServiceRow.Controls.Add($ServiceBox)
     $CaptionX = 22
@@ -6580,7 +7412,7 @@ foreach ($Service in $Script:PermissionAuditServices)
     }
     $ServiceCaption = New-Object System.Windows.Forms.Label
     $ServiceCaption.Name = 'ServiceCaption'
-    $ServiceCaption.Text = $Service -replace ' RBAC$', ''
+    $ServiceCaption.Text = Get-PermissionAuditDisplayName -Service $Service
     $ServiceCaption.Location = New-Object System.Drawing.Point($CaptionX, 0)
     $ServiceCaption.Size = New-Object System.Drawing.Size(($ServiceRow.Width - $CaptionX), $PermissionAuditRowHeight)
     $ServiceCaption.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -6749,7 +7581,6 @@ Set-UiButtonStyle -Button $PermissionAuditRunButton
 $PermissionAuditExportLabel = Add-UiLabel -Parent $Script:MainForm -Text 'Export audit' -X 12 -Y 692 -Width 85 -Height 30
 $PermissionAuditExportLabel.Anchor = 'Bottom, Left'
 $Script:PermissionAuditExportPathBox = Add-UiTextBox -Parent $Script:MainForm -X 100 -Y 695 -Width 760
-$Script:PermissionAuditExportPathBox.ReadOnly = $true
 $Script:PermissionAuditExportPathBox.Anchor = 'Bottom, Left, Right'
 $DefaultExportExtension = if (Get-Module -ListAvailable -Name ImportExcel) { 'xlsx' } else { 'csv' }
 $Script:PermissionAuditExportPathBox.Text = Join-Path 'C:\Scripts' ("{0}-PIM-Cross-Service-Permission-Audit.{1}" -f (Get-Date -Format 'yyyy-MM-dd_HHmm'), $DefaultExportExtension)
@@ -6763,7 +7594,6 @@ $Script:MainForm.Controls.Add($Script:PermissionAuditExportBrowseButton)
 $Script:AuditStatusLabel = Add-UiLabel -Parent $Script:MainForm -Text 'Audit log' -X 12 -Y 732 -Width 85 -Height 30
 $Script:AuditStatusLabel.Anchor = 'Bottom, Left'
 $Script:AuditPathBox = Add-UiTextBox -Parent $Script:MainForm -X 100 -Y 735 -Width 760
-$Script:AuditPathBox.ReadOnly = $true
 $Script:AuditPathBox.Anchor = 'Bottom, Left, Right'
 $Script:AuditPathBox.Text = $Script:AuditPath
 $Script:AuditBrowseButton = New-Object System.Windows.Forms.Button
@@ -6774,9 +7604,9 @@ $Script:AuditBrowseButton.Anchor = 'Bottom, Right'
 $Script:MainForm.Controls.Add($Script:AuditBrowseButton)
 
 $Script:PermissionAuditExportButton = New-Object System.Windows.Forms.Button
-$Script:PermissionAuditExportButton.Text = 'Export Audit'
-$Script:PermissionAuditExportButton.Location = New-Object System.Drawing.Point(870, 770)
-$Script:PermissionAuditExportButton.Size = New-Object System.Drawing.Size(140, 30)
+$Script:PermissionAuditExportButton.Text = 'Export | Append Audit'
+$Script:PermissionAuditExportButton.Location = New-Object System.Drawing.Point(810, 770)
+$Script:PermissionAuditExportButton.Size = New-Object System.Drawing.Size(200, 30)
 $Script:PermissionAuditExportButton.Anchor = 'Bottom, Right'
 $Script:PermissionAuditExportButton.Enabled = $false
 $Script:MainForm.Controls.Add($Script:PermissionAuditExportButton)
@@ -6826,6 +7656,7 @@ $Script:LogBox.Add_CellDoubleClick({
         $TextBox.Dock = [System.Windows.Forms.DockStyle]::Fill
         $TextBox.ReadOnly = $true
         $TextBox.Text = "{0}  {1}`r`n{2}" -f $Row.Cells['Timestamp'].Value, $Row.Cells['Context'].Value, $Row.Cells['Message'].Value
+        if ($Script:DarkMode) { Set-UiTheme -Control $Dialog -Dark $true }
         [void]$Dialog.ShowDialog($Script:MainForm)
     }
     finally { $Dialog.Dispose() }
@@ -6841,14 +7672,12 @@ $Script:MainForm.Controls.Add($Script:LogBox)
 # MARK: Shared Button Styling
 # ============================================================
 
-foreach ($Button in @($CheckConnectionButton, $DisconnectButton, $ConnectionDetailsButton, $Script:ApplyExistingButton, $TemplateButton, $ImportBulkButton, $Script:AuditBrowseButton, $Script:PermissionAuditExportBrowseButton, $Script:PermissionAuditExportButton, $HelpButton, $ReportOneButton, $ReportAllButton, $ReportPermanentButton, $ReportEntraRolesButton, $Script:ReportExportButton, $RemoveMembersButton, $AddEligibleButton))
+foreach ($Button in @($CheckConnectionButton, $DisconnectButton, $ConnectionDetailsButton, $Script:ApplyExistingButton, $TemplateButton, $ImportBulkButton, $Script:AuditBrowseButton, $Script:PermissionAuditExportBrowseButton, $Script:PermissionAuditExportButton, $HelpButton, $ThemeButton, $ReportOneButton, $ReportAllButton, $ReportPermanentButton, $ReportEntraRolesButton, $Script:ReportExportButton, $RemoveMembersButton, $AddEligibleButton))
 {
     Set-UiButtonStyle -Button $Button
 }
-$RemoveMembersButton.ForeColor = [System.Drawing.Color]::DarkRed
-$RemoveMembersButton.FlatAppearance.BorderColor = [System.Drawing.Color]::IndianRed
-$AddEligibleButton.ForeColor = [System.Drawing.Color]::DarkGreen
-$AddEligibleButton.FlatAppearance.BorderColor = [System.Drawing.Color]::DarkGreen
+Set-UiButtonStyle -Button $RemoveMembersButton -AccentColor ([System.Drawing.Color]::DarkRed)
+Set-UiButtonStyle -Button $AddEligibleButton -AccentColor ([System.Drawing.Color]::DarkGreen)
 foreach ($Button in @($ConnectButton, $CreateButton, $Script:BulkCreateButton))
 {
     Set-UiButtonStyle -Button $Button -Primary $true
@@ -6884,6 +7713,16 @@ foreach ($Button in @($ConnectButton, $CreateButton, $Script:BulkCreateButton))
 # ============================================================
 
 $Script:GroupTypeBox.Add_SelectedIndexChanged({ Invoke-GroupTypeChanged })
+$ThemeButton.Add_Click({
+    $Script:DarkMode = -not $Script:DarkMode
+    Set-UiTheme -Control $Script:MainForm -Dark $Script:DarkMode
+    Update-UiTabBackground -TabControl $Script:TabControl -Panel $TabBackgroundPanel -Dark $Script:DarkMode
+    if ($Script:HelpWindow -and -not $Script:HelpWindow.IsDisposed)
+    {
+        Set-UiTheme -Control $Script:HelpWindow -Dark $Script:DarkMode
+    }
+    $ThemeButton.Text = if ($Script:DarkMode) { 'Light mode' } else { 'Dark mode' }
+})
 $HelpButton.Add_Click({
     try
     {
@@ -6904,6 +7743,20 @@ $HelpButton.Add_Click({
 # MARK: Audit Export and Log Destination Events
 # ============================================================
 
+$Script:AuditPathBox.Add_Leave({
+    try { Set-AuditLogDestination -Path $Script:AuditPathBox.Text }
+    catch { Show-Message -Message $_.Exception.Message -Title 'Audit log selection failed' -Icon Error }
+    finally { $Script:AuditPathBox.Text = $Script:AuditPath }
+})
+$Script:AuditPathBox.Add_KeyDown({
+    param($Sender, $EventArgs)
+    if ($EventArgs.KeyCode -eq [System.Windows.Forms.Keys]::Enter)
+    {
+        $EventArgs.SuppressKeyPress = $true
+        $Script:AuditBrowseButton.Focus()
+    }
+})
+
 $Script:PermissionAuditExportBrowseButton.Add_Click({
     if ($Script:MainForm.UseWaitCursor)
     {
@@ -6916,14 +7769,14 @@ $Script:PermissionAuditExportBrowseButton.Add_Click({
         $ExcelAvailable = [bool](Get-Module -ListAvailable -Name ImportExcel)
         $Dialog.Title = 'Select audit export location and file name'
         $Dialog.Filter = if ($ExcelAvailable) { 'Excel workbook (*.xlsx)|*.xlsx|CSV files (*.csv)|*.csv' } else { 'CSV files (*.csv)|*.csv|Excel workbook (*.xlsx)|*.xlsx' }
-        $Current = Get-PermissionAuditExportTargets -Path $Script:PermissionAuditExportPathBox.Text
-        $IsCsv = [System.IO.Path]::GetExtension($Current.Path) -eq '.csv'
+        $CurrentPath = $Script:PermissionAuditExportPathBox.Text.Trim()
+        $IsCsv = [System.IO.Path]::GetExtension($CurrentPath) -eq '.csv'
         $Dialog.FilterIndex = if ($IsCsv -eq $ExcelAvailable) { 2 } else { 1 }
         $Dialog.AddExtension = $true
         $Dialog.CheckPathExists = $true
         $Dialog.OverwritePrompt = $false
-        $Dialog.FileName = [System.IO.Path]::GetFileNameWithoutExtension($Current.Path)
-        $Directory = [System.IO.Path]::GetDirectoryName($Current.Path)
+        $Dialog.FileName = [System.IO.Path]::GetFileNameWithoutExtension($CurrentPath)
+        $Directory = [System.IO.Path]::GetDirectoryName($CurrentPath)
         if ([System.IO.Directory]::Exists($Directory)) { $Dialog.InitialDirectory = $Directory }
         if ($Dialog.ShowDialog($Script:MainForm) -ne [System.Windows.Forms.DialogResult]::OK) { return }
         $Targets = Get-PermissionAuditExportTargets -Path $Dialog.FileName
@@ -6951,18 +7804,8 @@ $Script:AuditBrowseButton.Add_Click({
             $Dialog.InitialDirectory = [System.IO.Path]::GetDirectoryName($Script:AuditPath)
         }
         if ($Dialog.ShowDialog($Script:MainForm) -ne [System.Windows.Forms.DialogResult]::OK) { return }
-        if ([System.IO.Path]::GetExtension($Dialog.FileName) -ne '.log') { throw 'The audit file must have a .log extension.' }
-        if ([System.IO.File]::Exists($Dialog.FileName) -and [System.Windows.Forms.MessageBox]::Show(
-            $Script:MainForm, 'This log file already exists. Append audit records to it without overwriting?',
-            'Confirm audit log', [System.Windows.Forms.MessageBoxButtons]::YesNo,
-            [System.Windows.Forms.MessageBoxIcon]::Warning
-        ) -ne [System.Windows.Forms.DialogResult]::Yes) { return }
- 
-        $PreviousPath = $Script:AuditPath
-        Write-UiLog "Audit destination changed to '$($Dialog.FileName)'."
-        $Script:AuditPath = $Dialog.FileName
+        Set-AuditLogDestination -Path $Dialog.FileName
         $Script:AuditPathBox.Text = $Script:AuditPath
-        Write-UiLog -Message "Audit destination selected. Earlier events remain in '$PreviousPath'." -Required
     }
     catch
     {
@@ -7000,22 +7843,24 @@ $Script:AllowPermanentActiveBox.Add_CheckedChanged({
 $ConnectButton.Add_Click({
     try
     {
+        $Script:AssignmentReportSnapshots = @{}
         $Script:ReportRows = @()
         $Script:ReportMode = $null
         $Script:ReportDiagnostics = $null
         $Script:ReportGrid.Rows.Clear()
         $Script:ReportExportButton.Enabled = $false
         $Script:ReportStatus.Text = 'No report run.'
+        Update-PermissionAuditExportState
         $ConnectButton.Enabled = $false
         $Script:ConnectionStatusLabel.Text = 'Signing in to Microsoft Graph...'
-        $Script:ConnectionStatusLabel.ForeColor = [System.Drawing.Color]::DarkOrange
+        Set-UiStatusColor -Control $Script:ConnectionStatusLabel -Color ([System.Drawing.Color]::DarkOrange)
         [System.Windows.Forms.Application]::DoEvents()
         Connect-ToGraph | Out-Null
     }
     catch
     {
         $Script:ConnectionStatusLabel.Text = 'Connection failed'
-        $Script:ConnectionStatusLabel.ForeColor = [System.Drawing.Color]::DarkRed
+        Set-UiStatusColor -Control $Script:ConnectionStatusLabel -Color ([System.Drawing.Color]::DarkRed)
         Write-UiLog "Graph sign-in failed: $($_.Exception.Message)"
         Show-Message -Message $_.Exception.Message -Title 'Microsoft Graph sign-in failed' -Icon Error
     }
@@ -7035,7 +7880,7 @@ $CheckConnectionButton.Add_Click({
     catch
     {
         $Script:ConnectionStatusLabel.Text = 'Not connected or check failed'
-        $Script:ConnectionStatusLabel.ForeColor = [System.Drawing.Color]::DarkRed
+        Set-UiStatusColor -Control $Script:ConnectionStatusLabel -Color ([System.Drawing.Color]::DarkRed)
         Write-UiLog "Graph connection check failed: $($_.Exception.Message)"
         Show-Message -Message $_.Exception.Message -Title 'Connection check failed' -Icon Error
     }
@@ -7057,13 +7902,15 @@ $DisconnectButton.Add_Click({
             Disconnect-MgGraph -ErrorAction Stop | Out-Null
         }
         $Script:ConnectionStatusLabel.Text = 'Not connected'
-        $Script:ConnectionStatusLabel.ForeColor = [System.Drawing.Color]::Black
+        Set-UiStatusColor -Control $Script:ConnectionStatusLabel -Color ([System.Drawing.Color]::Black)
+        $Script:AssignmentReportSnapshots = @{}
         $Script:ReportRows = @()
         $Script:ReportMode = $null
         $Script:ReportDiagnostics = $null
         $Script:ReportGrid.Rows.Clear()
         $Script:ReportExportButton.Enabled = $false
         $Script:ReportStatus.Text = 'No report run.'
+        Update-PermissionAuditExportState
         Write-UiLog 'Disconnected from Microsoft Graph.'
         $Script:AuditAccount = 'Not connected'
         $Script:AuditTenant = 'Unknown'
@@ -7114,6 +7961,7 @@ $CreateButton.Add_Click({
             return
         }
  
+        $Script:AssignmentReportSnapshots = @{}
         $CreateButton.Enabled = $false
         $Script:TabControl.Enabled = $false
         $Script:AuditBrowseButton.Enabled = $false
@@ -7142,6 +7990,7 @@ $CreateButton.Add_Click({
         $Script:TabControl.Enabled = $true
         $Script:AuditBrowseButton.Enabled = $true
         $Script:MainForm.UseWaitCursor = $false
+        Update-PermissionAuditExportState
     }
 })
 $Script:ApplyExistingButton.Add_Click({
@@ -7336,7 +8185,7 @@ $Script:MainForm.Add_Shown({
     {
         Write-UiLog "Startup connection check failed: $($_.Exception.Message)"
         $Script:ConnectionStatusLabel.Text = 'Not connected'
-        $Script:ConnectionStatusLabel.ForeColor = [System.Drawing.Color]::Black
+        Set-UiStatusColor -Control $Script:ConnectionStatusLabel -Color ([System.Drawing.Color]::Black)
     }
 })
 $Script:MainForm.Add_FormClosed({ Write-UiLog 'Session closed.' })

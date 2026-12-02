@@ -13,7 +13,7 @@ foreach ($Function in $Ast.FindAll({
     param($Node)
     $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
     ($Node.Name -match 'PermissionAudit' -or $Node.Name -in @('Get-GraphCollection', 'Get-EntraRoleReportRows', 'Get-EntraRoleEligibilityReportRows',
-        'Get-GraphRequestLogUri', 'Get-GraphConnectionDetails', 'ConvertTo-SafeExportRows', 'Write-AssignmentReportFile', 'Get-ReportDiagnosticsPath'))
+        'Get-GraphRequestLogUri', 'Get-GraphConnectionDetails', 'Get-DiagnosticContext', 'Add-SessionDiagnostic', 'ConvertTo-ReportUtcDate', 'ConvertTo-SafeExportRows', 'Write-AssignmentReportFile', 'Get-ReportDiagnosticsPath'))
 }, $true))
 {
     $Definitions[$Function.Name] = $Function.Extent.Text
@@ -128,6 +128,8 @@ function Get-AzRoleAssignment
 # ==================================================
 
 & {
+    Assert-True ((Get-PermissionAuditDisplayName -Service 'Microsoft Purview compliance RBAC') -eq 'Microsoft Purview compliance roles' -and
+        (Get-PermissionAuditDisplayName -Service 'Teams permissions') -eq 'Teams permissions') 'Readable service labels must replace the acronym without changing unrelated names.'
     $Requirements = @(Get-PermissionAuditModuleRequirements -Services @('Azure resource RBAC', 'Power Platform permissions',
         'Microsoft Purview compliance RBAC', 'Exchange Online RBAC', 'Fabric / Power BI workspace roles',
         'SharePoint site permissions', 'Azure DevOps permissions', 'Purview Data Map / catalog roles'))
@@ -169,7 +171,7 @@ function Get-AzRoleAssignment
 
     $Status = @(Get-PermissionAuditModuleStatus -Modules $Exchange)
     Assert-True ($Status[0].NeedsInstall -and $Status[0].NeedsImport) 'An installed but unsupported module version must require installation and loading.'
-    Initialize-PermissionAuditModules -Modules $Exchange
+    Initialize-PermissionAuditModules -Modules $Exchange -AllowInstall
     Assert-True (($ModuleActions -join '|') -eq 'Install:ExchangeOnlineManagement|Import:ExchangeOnlineManagement') 'Missing or outdated modules must be installed before importing.'
     $ModuleActions.Clear()
     Initialize-PermissionAuditModules -Modules $Exchange
@@ -180,7 +182,7 @@ function Get-AzRoleAssignment
     $ModuleState.Loaded = @()
     $ModuleState.Installed = @()
     $ModuleState.FailInstall = $true
-    Assert-Fails { Initialize-PermissionAuditModules -Modules $Exchange } 'Could not prepare module ExchangeOnlineManagement: Mock installation denied'
+    Assert-Fails { Initialize-PermissionAuditModules -Modules $Exchange -AllowInstall } 'Could not prepare module ExchangeOnlineManagement: Mock installation denied'
     $ModuleState.FailInstall = $false
     $ModuleState.Installed = @([version]'3.2.0')
     $ModuleState.FailImport = $true
@@ -687,7 +689,8 @@ $SavedServiceConnections = $Script:PermissionAuditConnections.ToArray()
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-foreach ($Name in @('Add-UiLabel', 'Add-UiTextBox', 'Set-UiButtonStyle'))
+[System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::ThrowException)
+foreach ($Name in @('Add-UiLabel', 'Add-UiTextBox', 'Set-UiButtonStyle', 'Set-UiStatusColor', 'Update-UiTabBackground', 'Set-UiTheme'))
 {
     $Function = $Ast.Find({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq $Name }, $true)
     . ([scriptblock]::Create($Function.Extent.Text))
@@ -703,6 +706,7 @@ $OptionalServicesAssignment = $Ast.Find({
 }, $true)
 . ([scriptblock]::Create($OptionalServicesAssignment.Extent.Text))
 $Source = [System.IO.File]::ReadAllText($ScriptPath)
+$Script:DarkMode = $false
 $Start = $Source.IndexOf('$Script:MainForm = New-Object System.Windows.Forms.Form')
 $End = $Source.IndexOf('# ^^^^^ Main Window and Connection Controls ^^^^^', $Start)
 . ([scriptblock]::Create($Source.Substring($Start, $End - $Start)))
@@ -725,6 +729,13 @@ try
     [void]$Script:TabControl.Handle
     [void]$PermissionAuditTab.Handle
     [void]$Script:PermissionAuditServiceList.Handle
+    $Script:DarkMode = $true
+    $Script:TabControl.SelectedIndex = 0
+    $Script:TabControl.SelectedTab = $PermissionAuditTab
+    Assert-True ($TabBackgroundPanel.Width -gt 0 -and
+        $TabBackgroundPanel.Left -gt $Script:TabControl.Left) 'Tab selection must update the dark background without a GUI callback error.'
+    $Script:DarkMode = $false
+    Update-UiTabBackground -TabControl $Script:TabControl -Panel $TabBackgroundPanel -Dark $false
     foreach ($Size in @($Script:MainForm.MinimumSize, (New-Object System.Drawing.Size(1040, 970))))
     {
         $Script:MainForm.Size = $Size
@@ -750,12 +761,12 @@ try
                 $Service = [string]$ServiceBox.Tag
                 $Caption = $ServiceRow.Controls['ServiceCaption']
                 $Marker = $ServiceRow.Controls['ScopeMarker']
-                $ExpectedCaption = $Service -replace ' RBAC$', ''
+                $ExpectedCaption = Get-PermissionAuditDisplayName -Service $Service
                 $ExpectedMarker = if ($Service -in @('Teams permissions', 'Fabric / Power BI workspace roles')) { 'Scope' }
                     elseif ($Service -in @('SharePoint site permissions', 'Azure DevOps permissions', 'Purview Data Map / catalog roles')) { 'URL' } else { '' }
                 Assert-True ($Script:PermissionAuditServiceList.ClientRectangle.Contains($ServiceRow.Bounds) -and
                     @($ServiceRow.Controls | Where-Object { -not $ServiceRow.ClientRectangle.Contains($_.Bounds) }).Count -eq 0) "Service selection $Index is clipped or requires scrolling."
-                Assert-True ($Caption.Text -eq $ExpectedCaption -and -not $Caption.Font.Bold -and $ServiceBox.AccessibleName -eq $Service) "Service $Index must retain its normal-weight caption and accessible dispatcher identity."
+                Assert-True ($Caption.Text -eq $ExpectedCaption -and -not $Caption.Font.Bold -and $ServiceBox.AccessibleName -eq $ExpectedCaption -and $ServiceBox.Tag -eq $Service) "Service $Index must use the readable caption and accessible name without changing its dispatcher identity."
                 Assert-True (($ExpectedMarker -and $Marker.Text -eq $ExpectedMarker -and $Marker.Font.Bold) -or
                     (-not $ExpectedMarker -and $null -eq $Marker)) "Only optional service $Index prefixes should display bold Scope/URL without brackets."
                 $CaptionSize = [System.Windows.Forms.TextRenderer]::MeasureText($Caption.Text, $Caption.Font)
@@ -819,6 +830,14 @@ try
     }
     $Script:AuditBrowseButton = [pscustomobject]@{ Enabled = $true }
     $Script:PermissionAuditExportButton = [pscustomobject]@{ Enabled = $false }
+    $Script:AssignmentReportSnapshots = @{}
+    $Script:DarkMode = $true
+    Set-UiTheme -Control $PermissionAuditTab -Dark $true
+    Assert-True ($Script:PermissionAuditServiceList.BackColor.GetBrightness() -lt 0.3 -and
+        $Script:PermissionAuditServiceBoxes[0].ForeColor.GetBrightness() -gt 0.8 -and
+        $Script:PermissionAuditLiveGrid.DefaultCellStyle.ForeColor.GetBrightness() -gt 0.8) 'Dark audit service selections and live results must remain readable.'
+    $Script:DarkMode = $false
+    Set-UiTheme -Control $PermissionAuditTab -Dark $false
     function Assert-GraphReady {}
     function Show-Message { param($Message, $Title, $Icon) throw "Unexpected GUI failure: $Message" }
     $AuditFunction = $Ast.Find({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq 'Invoke-CrossServicePermissionAudit' }, $true)
@@ -829,11 +848,11 @@ try
         {
             param($Operation, $Parameters)
             if ($Operation -ne 'CheckModules') { throw 'Declined setup must not prepare modules or collect data.' }
-            [pscustomobject]@{ Name = 'Microsoft.Graph.Authentication'; MinimumVersion = [version]'0.0'; Status = 'Load required'; NeedsImport = $true }
+            [pscustomobject]@{ Name = 'Microsoft.Graph.Authentication'; MinimumVersion = [version]'0.0'; Status = 'Install required'; NeedsInstall = $true; NeedsImport = $true }
         }
         function Confirm-PermissionAuditModuleSetup { param($Modules) return $false }
         Invoke-CrossServicePermissionAudit
-        Assert-True ($Script:PermissionAuditStatus.Text -match '^Audit cancelled: module' -and
+        Assert-True ($Script:PermissionAuditStatus.Text -match '^Audit cancelled: missing-module' -and
             -not $Script:PermissionAuditExportButton.Enabled -and $ConnectionGroup.Enabled -and
             -not $Script:MainForm.UseWaitCursor) 'Declining module setup must cancel before installing/loading or querying services and restore the GUI.'
     }
@@ -846,7 +865,7 @@ try
             switch ($Operation)
             {
                 'CheckModules' {
-                    [pscustomobject]@{ Name = 'Microsoft.Graph.Authentication'; MinimumVersion = [version]'0.0'; Status = 'Load required'; NeedsImport = $true }
+                    [pscustomobject]@{ Name = 'Microsoft.Graph.Authentication'; MinimumVersion = [version]'0.0'; Status = 'Install required'; NeedsInstall = $true; NeedsImport = $true }
                 }
                 'PrepareModules' {
                     if ($Setup.Fail) { throw 'Mock prerequisite setup failure' }
@@ -1009,7 +1028,7 @@ try
         ReportMode = 'CrossServicePermissions'; CompletedUtc = '2026-01-01_120000'
         Connection = [pscustomobject]@{ TenantId = $TenantId; Account = $Context.Account }
         ServiceConnections = $SavedServiceConnections; ApiRequests = $SavedApiRequests
-        Coverage = @($Collected | Where-Object { $_.RecordType -eq 'Coverage' })
+        Coverage = @($Collected | Where-Object { $_.RecordType -eq 'Coverage' }); Services = @('Entra directory roles')
     }
     Write-AssignmentReportFile -Path $ExportPath -Rows $RoleRows -Diagnostics $Diagnostics
     $Imported = @(Import-Csv -LiteralPath $ExportPath)
@@ -1032,9 +1051,17 @@ try
         $Script:ExcelCalls += [pscustomobject]@{ Worksheet = $WorksheetName; Style = $TableStyle; Rows = @($Input) }
         Set-Content -LiteralPath $Path -Value 'Mock workbook'
     }
+    function Open-ExcelPackage
+    {
+        param($Path, $ErrorAction)
+        $Package = [pscustomobject]@{ Workbook = [pscustomobject]@{ Worksheets = @{} } }
+        $Package | Add-Member ScriptMethod Save {}
+        $Package | Add-Member ScriptMethod Dispose {}
+        return $Package
+    }
     Write-AssignmentReportFile -Path (Join-Path $ExportDirectory '2026-01-01_1200-PIM-Permission-Audit.xlsx') -Rows $RoleRows -Diagnostics $Diagnostics
     Assert-True (@($Script:ExcelCalls | Where-Object { $_.Style -ne 'Light21' }).Count -eq 0 -and
-        $Script:ExcelCalls.Count -eq 5 -and
+        $Script:ExcelCalls.Count -eq 6 -and
         $Script:ExcelCalls[0].Rows.Count -eq $RoleRows.Count -and
         ($Script:ExcelCalls[0].Rows[0].PSObject.Properties.Name -join ',') -eq 'GroupName,Dashboard/Portal,RoleAssignment' -and
         @($Script:ExcelCalls | Where-Object { $_.Worksheet -eq 'Coverage' }).Count -eq 1) 'Audit export must send the separate assignment rows and three-column schema to Excel and preserve coverage on its own Light21 worksheet.'

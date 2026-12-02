@@ -3,7 +3,7 @@ $ScriptPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'PIM-Group-Manager.ps
 $Errors = $null
 $Ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$Errors)
 if ($Errors) { throw ($Errors | Out-String) }
-foreach ($Name in @('Get-GraphConnectionDetails', 'Get-GraphRequestLogUri', 'Invoke-LoggedGraphRequest', 'Invoke-PimGraphRequest'))
+foreach ($Name in @('Get-DiagnosticContext', 'Add-SessionDiagnostic', 'Get-GraphConnectionDetails', 'Get-GraphRequestLogUri', 'Invoke-LoggedGraphRequest', 'Invoke-PimGraphRequest'))
 {
     $Function = $Ast.Find({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq $Name }, $true)
     . ([scriptblock]::Create($Function.Extent.Text))

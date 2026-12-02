@@ -3,14 +3,14 @@ $ScriptPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'PIM-Group-Manager.ps
 $ParseErrors = $null
 $Ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$ParseErrors)
 if ($ParseErrors) { throw ($ParseErrors | Out-String) }
-$Names = @('Get-GraphCollection', 'Get-ReportGroups', 'Get-GroupReportInstances',
+$Names = @('Get-GraphCollection', 'Get-ReportGroups', 'Get-GroupReportInstances', 'ConvertTo-ReportUtcDate',
     'Test-CurrentReportInstance', 'New-AssignmentReportRow', 'Get-EligibleReportRows', 'Get-PermanentReportRows',
     'Get-EntraRoleReportRows', 'Get-EntraRoleEligibilityReportRows', 'Test-EntraRoleReportScope',
     'Test-ReportAssignmentScope', 'Write-AssignmentReportFile', 'ConvertTo-EligibleMemberUPNs',
     'Get-ExistingPimGroup', 'Get-EntraUserByUpn', 'Add-PimEligibleMember', 'New-EligibleAssignmentSchedule',
     'Get-MemberRemovalPlan', 'Invoke-MemberRemoval', 'Invoke-MemberRemovalBatch',
     'Invoke-LoggedGraphRequest', 'Get-GraphRequestLogUri', 'Get-GraphConnectionDetails',
-    'ConvertTo-SafeExportRows', 'Get-ReportDiagnosticsPath')
+    'ConvertTo-SafeExportRows', 'Get-ReportDiagnosticsPath', 'Get-DiagnosticContext', 'Add-SessionDiagnostic')
 foreach ($Name in $Names)
 {
     $Function = $Ast.Find({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq $Name }, $true)
@@ -19,11 +19,12 @@ foreach ($Name in $Names)
 }
 
 function Assert-True($Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
+function Write-UiLog { param($Message, [switch]$Required) }
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 foreach ($Name in @('Get-MemberManagementGroupNameOrId', 'Show-AddEligibleMembers', 'Show-RemoveMembers',
-    'Add-UiLabel', 'Add-UiTextBox', 'Add-UiCheckBox', 'Set-UiButtonStyle'))
+    'Add-UiLabel', 'Add-UiTextBox', 'Add-UiCheckBox', 'Set-UiButtonStyle', 'Set-UiStatusColor', 'Set-UiTheme'))
 {
     $Function = $Ast.Find({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq $Name }, $true)
     $Definition = $Function.Extent.Text.Replace('$Dialog.ShowDialog($Script:MainForm)', '(Test-MemberManagementDialog -Dialog $Dialog)')
@@ -34,6 +35,12 @@ function Test-MemberManagementDialog($Dialog)
     $GroupField = @($Dialog.Controls | Where-Object { $_ -is [System.Windows.Forms.Label] -and $_.Text -eq 'Example group' })[0]
     Assert-True ($GroupField -and $GroupField.BorderStyle -eq [System.Windows.Forms.BorderStyle]::None -and
         $GroupField.Font.Bold -and $GroupField.Font.Size -eq $Dialog.Font.Size + 1) 'Member popup must show the main group as borderless, bold text one font size larger.'
+    if ($Script:DarkMode)
+    {
+        $InputBox = @($Dialog.Controls | Where-Object { $_ -is [System.Windows.Forms.TextBox] })[0]
+        Assert-True ($Dialog.BackColor.GetBrightness() -lt 0.3 -and $GroupField.ForeColor.GetBrightness() -gt 0.8 -and
+            $InputBox.ForeColor.GetBrightness() -gt 0.8 -and $InputBox.BackColor.GetBrightness() -lt 0.3) 'Dark member dialogs must keep labels and input text readable.'
+    }
     if ($Dialog.Text -eq 'Remove members')
     {
         $Heading = @($Dialog.Controls | Where-Object { $_.Text -eq 'Select what to remove:' })[0]
@@ -48,24 +55,29 @@ $Script:ReportGroupBox = [pscustomobject]@{ Text = '' }
 $Script:CheckedMemberDialogs = 0
 try
 {
-    foreach ($Action in @('Show-AddEligibleMembers', 'Show-RemoveMembers'))
+    foreach ($Dark in @($false, $true))
     {
-        foreach ($Blank in @('', '   '))
+        $Script:DarkMode = $Dark
+        foreach ($Action in @('Show-AddEligibleMembers', 'Show-RemoveMembers'))
         {
-            $Script:ReportGroupBox.Text = $Blank
-            try { & $Action; throw 'Empty main group field was accepted.' }
-            catch { if ($_.Exception.Message -notmatch 'Enter a group name or object ID in One group') { throw } }
+            foreach ($Blank in @('', '   '))
+            {
+                $Script:ReportGroupBox.Text = $Blank
+                try { & $Action; throw 'Empty main group field was accepted.' }
+                catch { if ($_.Exception.Message -notmatch 'Enter a group name or object ID in One group') { throw } }
+            }
+            $Script:ReportGroupBox.Text = '  Example group  '
+            & $Action
         }
-        $Script:ReportGroupBox.Text = '  Example group  '
-        & $Action
     }
-    Assert-True ($Script:CheckedMemberDialogs -eq 2) 'Both member popups must validate and copy the main group.'
+    Assert-True ($Script:CheckedMemberDialogs -eq 4) 'Both member popups must validate and copy the main group in each theme.'
 }
 finally
 {
     $Script:MainForm.Font.Dispose()
     $Script:MainForm = $null
     $Script:ReportGroupBox = $null
+    $Script:DarkMode = $false
 }
 
 $Group = @{ id = '11111111-1111-1111-1111-111111111111'; displayName = 'Example group'; isAssignableToRole = $true }
@@ -164,7 +176,7 @@ $Script:Responses[$MembersUri] = @{ value = @(
     @{ id = 'direct'; displayName = 'Direct' }
 ) }
 $Active = @(Get-PermanentReportRows -Group $Group -Now $Now)
-Assert-True ($Active.Count -eq 3) 'Expected permanent PIM and both direct-member candidates without duplication.'
+Assert-True ($Active.Count -eq 4 -and @($Active | Where-Object { $_.Finding -eq 'Permanent PIM eligible' -and $_.PrincipalId -eq 'one' }).Count -eq 1) 'Expected permanent eligibility, permanent active membership and both direct-member candidates without duplication.'
 Assert-True (@($Active | Where-Object { $_.Finding -eq 'Permanent PIM active' -and $_.PrincipalId -eq 'perm' }).Count -eq 1) 'Permanent PIM assignment missing.'
 Assert-True (@($Active | Where-Object { $_.Finding -eq 'Direct member / temporary PIM - verify' -and $_.PrincipalId -eq 'temp' }).Count -eq 1) 'Temporary PIM member must not be presented as confirmed permanent.'
 Assert-True (@($Active | Where-Object { $_.Finding -eq 'Direct member - verify permanence' -and $_.PrincipalId -eq 'direct' }).Count -eq 1) 'Direct member candidate missing.'
@@ -300,10 +312,13 @@ $TestDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('PimReportTest-' +
 [void](New-Item -ItemType Directory -Path $TestDirectory)
 $CsvPath = Join-Path $TestDirectory 'report.csv'
 $ExcelPath = Join-Path $TestDirectory 'report.xlsx'
+$AuditExcelPath = Join-Path $TestDirectory 'audit.xlsx'
 $DiagnosticsPath = Get-ReportDiagnosticsPath -Path $CsvPath
 try
 {
-    $Rows = @([pscustomobject][ordered]@{ GroupName = '=danger'; PrincipalName = 'Sample'; GroupId = '00123' })
+    $Script:SessionApiRequests = [System.Collections.Generic.List[object]]::new()
+    $Script:SessionConnections = [System.Collections.Generic.List[object]]::new()
+    $Rows = @([pscustomobject][ordered]@{ GroupName = '=danger'; PrincipalName = 'Sample'; GroupId = '00123'; PrincipalType = 'User'; DirectoryScopeId = '/administrativeUnits/example'; AppScopeId = '/' })
     $Diagnostics = [pscustomobject]@{
         ReportMode = 'AllEligible'
         Connection = [pscustomobject]@{ Account = '=connection'; TenantId = 'test-tenant'; Scopes = @('User.Read', 'Group.ReadWrite.All') }
@@ -312,6 +327,7 @@ try
     Write-AssignmentReportFile -Path $CsvPath -Rows $Rows -Diagnostics $Diagnostics
     $Csv = @(Import-Csv -LiteralPath $CsvPath)
     Assert-True ($Csv.Count -eq 1 -and $Csv[0].GroupName -eq "'=danger" -and $Csv[0].GroupId -eq '00123') 'CSV export must protect formulas and preserve text.'
+    Assert-True ($Csv[0].PrincipalType -eq 'User' -and $Csv[0].DirectoryScopeId -eq '/administrativeUnits/example' -and $Csv[0].AppScopeId -eq '/') 'Exports must preserve principal type and role scopes.'
     $SavedDiagnostics = Get-Content -LiteralPath $DiagnosticsPath -Raw | ConvertFrom-Json
     Assert-True ($SavedDiagnostics.ReportMode -eq 'AllEligible' -and $SavedDiagnostics.Connection.Account -eq '=connection' -and
         $SavedDiagnostics.ApiRequests[0].Method -eq 'GET') 'CSV companion must preserve the report connection and request metadata.'
@@ -321,25 +337,44 @@ try
     if (Get-Module -ListAvailable -Name ImportExcel)
     {
         Write-AssignmentReportFile -Path $ExcelPath -Rows $Rows -Diagnostics $Diagnostics
-        $Excel = @(Import-Excel -Path $ExcelPath -WorksheetName 'Assignments')
+        $Excel = @(Import-Excel -Path $ExcelPath -WorksheetName 'PIM Eligible Users')
         Assert-True ($Excel.Count -eq 1 -and $Excel[0].GroupName -eq "'=danger" -and $Excel[0].GroupId -eq '00123') 'Excel export must protect formulas and preserve text.'
+        $ConnectionRows = @(Import-Excel -Path $ExcelPath -WorksheetName 'Connection')
+        $ApiRows = @(Import-Excel -Path $ExcelPath -WorksheetName 'API requests')
         $Package = Open-ExcelPackage -Path $ExcelPath
         try
         {
-            $Worksheet = $Package.Workbook.Worksheets['Assignments']
+            $Worksheet = $Package.Workbook.Worksheets['PIM Eligible Users']
             Assert-True ([string]::IsNullOrWhiteSpace($Worksheet.Cells['A2'].Formula)) 'Excel cell must not be a formula.'
-            Assert-True ($Worksheet.Tables.Count -eq 1 -and $Worksheet.Tables['PIMAssignments'].StyleName -eq 'TableStyleLight20') 'Excel report must contain a Light20 table.'
+            Assert-True ($Worksheet.Tables.Count -eq 1 -and $Worksheet.Tables['PIMEligibleUsers'].StyleName -eq 'TableStyleLight20') 'Excel report must contain a Light20 table.'
             $ConnectionSheet = $Package.Workbook.Worksheets['Connection']
             $ApiSheet = $Package.Workbook.Worksheets['API requests']
-            Assert-True ($ConnectionSheet.Cells['A2'].Text -eq "'=connection" -and
-                [string]::IsNullOrWhiteSpace($ConnectionSheet.Cells['A2'].Formula)) 'Connection metadata must also protect spreadsheet formulas.'
-            Assert-True ($ConnectionSheet.Cells['C2'].Text -eq 'User.Read; Group.ReadWrite.All' -and
-                $ApiSheet.Cells['A2'].Text -eq 'GET' -and $ApiSheet.Tables['GraphApiRequests'].StyleName -eq 'TableStyleLight20') 'Excel diagnostics worksheets must contain the connection scopes and API trace.'
+            Assert-True ($ConnectionRows[0].Account -eq "'=connection") 'Connection metadata must also protect spreadsheet formulas.'
+            Assert-True ($ConnectionRows[0].Scopes -eq 'User.Read; Group.ReadWrite.All' -and
+                $ApiRows[0].Method -eq 'GET' -and $ApiSheet.Tables['GraphApiRequests'].StyleName -eq 'TableStyleLight20') 'Excel diagnostics worksheets must contain the connection scopes and API trace.'
         }
         finally { Close-ExcelPackage -ExcelPackage $Package -NoSave }
         $Rows[0].PrincipalName = 'Replaced'
         Write-AssignmentReportFile -Path $ExcelPath -Rows $Rows
         Assert-True ((Import-Excel -Path $ExcelPath -WorksheetName 'Assignments').PrincipalName -eq 'Replaced') 'Excel overwrite should replace the previous report.'
+
+        $AuditDiagnostics = [pscustomobject]@{
+            ReportMode = 'CrossServicePermissions'; CompletedUtc = '2026-01-03_000000'
+            Connection = [pscustomobject]@{ Account = 'audit@example.invalid'; TenantId = 'test-tenant' }
+            Services = @(); Coverage = @(); ApiRequests = @(); ServiceConnections = @()
+        }
+        $SummaryRows = @([pscustomobject]@{ GroupName = 'Example group'; 'Dashboard/Portal' = 'Microsoft Entra'; RoleAssignment = 'Reader' })
+        Write-AssignmentReportFile -Path $AuditExcelPath -Rows $SummaryRows -Diagnostics $AuditDiagnostics
+        $Snapshots = @{ AllEligible = [pscustomobject]@{ Rows = $Rows; CompletedUtc = '2026-01-03_000000'; TenantId = 'test-tenant' } }
+        Write-AssignmentReportFile -Path $AuditExcelPath -Rows @() -Diagnostics $AuditDiagnostics -AssignmentReports $Snapshots -Append
+        $Summary = @(Import-Excel -Path $AuditExcelPath -WorksheetName 'PIM-Group-Assignments')
+        $SnapshotRows = @(Import-Excel -Path $AuditExcelPath -WorksheetName 'PIM Eligible Users')
+        Assert-True ($Summary.Count -eq 1 -and $Summary[0].RoleAssignment -eq 'Reader' -and
+            $SnapshotRows.Count -eq 1 -and $SnapshotRows[0].DirectoryScopeId -eq '/administrativeUnits/example') 'Appending assignment scans must preserve the audit summary and exported role scopes.'
+        $AuditDiagnostics.Connection.TenantId = 'different-tenant'
+        try { Write-AssignmentReportFile -Path $AuditExcelPath -Rows @() -Diagnostics $AuditDiagnostics -AssignmentReports $Snapshots -Append; throw 'Cross-tenant append was accepted.' }
+        catch { if ($_.Exception.Message -notmatch 'different or unknown tenant') { throw } }
+        Assert-True (@(Import-Excel -Path $AuditExcelPath -WorksheetName 'PIM-Group-Assignments').Count -eq 1) 'A rejected append must leave the existing workbook intact.'
     }
     function Get-Module { param($Name, [switch]$ListAvailable) return $null }
     try
@@ -369,6 +404,7 @@ finally
 {
     if (Test-Path -LiteralPath $CsvPath) { Remove-Item -LiteralPath $CsvPath }
     if (Test-Path -LiteralPath $ExcelPath) { Remove-Item -LiteralPath $ExcelPath }
+    if (Test-Path -LiteralPath $AuditExcelPath) { Remove-Item -LiteralPath $AuditExcelPath }
     if (Test-Path -LiteralPath $DiagnosticsPath) { Remove-Item -LiteralPath $DiagnosticsPath }
     Remove-Item -LiteralPath $TestDirectory
 }
@@ -376,6 +412,11 @@ foreach ($Name in @('Invoke-AssignmentReport', 'Export-AssignmentReport'))
 {
     $Function = $Ast.Find({ param($Node) $Node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Node.Name -eq $Name }, $true)
     $Definition = $Function.Extent.Text.Replace('$Dialog.ShowDialog($Script:MainForm)', '(Test-ReportExportDialog -Dialog $Dialog)')
+    if ($Name -eq 'Invoke-AssignmentReport')
+    {
+        $Confirmation = $Function.Body.Find({ param($Node) $Node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $Node.Member.Value -eq 'Show' -and $Node.Extent.Text -match 'Confirm PIM group discovery' }, $true)
+        $Definition = $Definition.Replace($Confirmation.Extent.Text, '[System.Windows.Forms.DialogResult]::Yes')
+    }
     . ([scriptblock]::Create($Definition))
 }
 function Test-ReportExportDialog($Dialog)
@@ -387,6 +428,9 @@ function Assert-GraphReady { if ($Script:FailReport) { throw 'Simulated report f
 function Get-GraphContext { return $Script:TestReportContext }
 function Get-ReportGroups { return @{ id = 'test-group'; displayName = 'Test group' } }
 function Get-ExistingPimGroup { param($GroupNameOrId) Get-ReportGroups }
+function Get-AssignmentReportGroups { param($Mode, $GroupNameOrId) Get-ReportGroups }
+function Request-PermissionAuditGraphScopes { param($ExpectedContext, $Scopes) }
+function Update-PermissionAuditExportState {}
 function Invoke-MgGraphRequest
 {
     param($Method, $Uri, $StatusCodeVariable, $SkipHttpErrorCheck, $ErrorAction)
@@ -399,6 +443,7 @@ function Get-EligibleReportRows
     Invoke-LoggedGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/identityGovernance/privilegedAccess/group/eligibilityScheduleInstances' | Out-Null
     return $Script:TestReportRow
 }
+function Get-GroupEligibleAccessReportRows { param($Group, $Now, [switch]$Enhanced) Get-EligibleReportRows -Group $Group -Now $Now }
 function Get-PermanentReportRows
 {
     param($Group, $Now)
@@ -422,7 +467,7 @@ $Script:TestReportRow = [pscustomobject]@{ GroupName = 'Test group'; GroupId = '
 $Script:ReportGrid = New-Object System.Windows.Forms.DataGridView
 $Script:ReportGrid.AllowUserToAddRows = $false
 foreach ($Column in $Script:TestReportRow.PSObject.Properties.Name) { [void]$Script:ReportGrid.Columns.Add($Column, $Column) }
-foreach ($Column in @('RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId')) { [void]$Script:ReportGrid.Columns.Add($Column, $Column) }
+foreach ($Column in @('RoleName', 'RoleDefinitionId', 'DirectoryScopeId', 'AppScopeId', 'AssignmentId', 'RoleFinding', 'RoleStartUtc', 'RoleEndUtc', 'Status', 'ActivationType', 'RoleDetails')) { [void]$Script:ReportGrid.Columns.Add($Column, $Column) }
 $Script:MainForm = [pscustomobject]@{ UseWaitCursor = $false }
 $Script:TabControl = [pscustomobject]@{ Enabled = $true }
 $Script:AuditBrowseButton = [pscustomobject]@{ Enabled = $true }
@@ -431,6 +476,7 @@ $Script:ReportGroupBox = [pscustomobject]@{ Text = 'Test group' }
 $Script:ReportStatus = [pscustomobject]@{ Text = '' }
 $Script:ReportStatus | Add-Member ScriptMethod Refresh {}
 $Script:FailReport = $false
+$Script:AssignmentReportSnapshots = @{}
 $Script:TestReportContext = @{ Scopes = @($Script:ReportScope, 'RoleManagement.Read.Directory', 'RoleEligibilitySchedule.Read.Directory'); Account = 'report@example.invalid'; TenantId = 'report-tenant'; AuthType = 'Delegated'; Environment = 'Global' }
 try
 {
@@ -444,7 +490,7 @@ try
         Invoke-AssignmentReport -Mode $Case.Mode
         $ExpectedRowCount = if ($Case.Mode -eq 'EntraRoles') { 2 } else { 1 }
         Assert-True (@($Script:ReportRows).Count -eq $ExpectedRowCount -and $Script:ReportMode -eq $Case.Mode) "Completed report must retain its type with its results. $Script:ReportError"
-        Assert-True ($Script:ReportGrid.Columns['RoleName'].Visible -eq ($Case.Mode -eq 'EntraRoles') -and $Script:ReportGrid.Columns['Access'].Visible -eq ($Case.Mode -ne 'EntraRoles')) 'Report columns must match the selected report.'
+        Assert-True ($Script:ReportGrid.Columns['RoleName'].Visible -eq ($Case.Mode -in @('EntraRoles', 'AllEligible')) -and $Script:ReportGrid.Columns['Access'].Visible -eq ($Case.Mode -ne 'EntraRoles')) 'Report columns must match the selected report.'
         if ($Case.Mode -eq 'EntraRoles')
         {
             Assert-True ($Script:ReportGrid.Columns['GroupName'].Visible -and -not $Script:ReportGrid.Columns['GroupId'].Visible -and

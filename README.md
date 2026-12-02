@@ -2,7 +2,17 @@
  
 **PIM Group Manager** is a PowerShell-based graphical tool for creating Microsoft Entra groups.
  
-**Version 1.7** adds selected-service module checks with approval-based installation/loading, plus clearer source sections and hierarchy-based dividers.
+**Version 1.9** adds an optional dark appearance while keeping light mode as the default.
+
+> **Before you begin:** This tool can change group membership and PIM policies. Test in a suitable tenant, review confirmations, and protect logs and exported reports. Audit results describe collected assignments, not a complete effective-access certification.
+
+## Find your way
+
+- [Prerequisites](#prerequisites) and [connect to Microsoft Entra](#connect-to-microsoft-entra)
+- [Assignments and reports](#assignments)
+- [Cross-service permission audit](#cross-service-permission-audit)
+- [Audit log](#audit-log) and [review and maintenance instructions](#review-and-maintenance-instructions)
+- [GUI examples](#gui-examples) and [changelog](#changelog)
 
 Although the tool runs through PowerShell, most group creation and configuration tasks are completed through the graphical interface. You do not need to manually run Microsoft Graph commands to create groups.
  
@@ -21,11 +31,26 @@ The **Assignments** tab groups **Query one group**, **Add eligible members**, an
  
 The window automatically adjusts to the available screen size. If all options cannot be displayed at once, scroll through the group configuration section. The activity log remains available at the bottom of the window.
 
-Larger, bold tabs highlight the selected tab in blue. Assignment results resize with the window; **Export results** remains in a separate footer, and the group-action sections scroll when needed.
+Larger, bold tabs highlight the selected tab in blue. Buttons use a contrasting teal/neutral palette, with red and green accents for member actions. Assignment results resize with the window; **Export results** remains in a separate footer, and the group-action sections scroll when needed.
+
+Select **Dark mode** in the header to theme the application windows, including unused space to the right of the tabs when room permits; select **Light mode** to restore the original appearance. The choice lasts only for the current session. Disabled controls use light surfaces to keep Windows-rendered disabled text readable. Windows-owned dialogs, date pickers and window borders follow system settings and may remain light.
 
 The separate **Permission audit** tab inventories cross-service permissions for **all PIM-managed groups**, including groups that are not role-assignable. It preserves the existing assignment reports and group-management actions.
 
 ## Changelog
+
+### 1.9 — 2026-12-02
+
+- Added a session-only dark mode for the main window and application-owned dialogs.
+- Checked theme switching, text contrast, grid selections, button states and Windows-rendered disabled controls.
+
+### 1.8 — 2026-12-02
+
+- Updated button colors and enabled/disabled styling to contrast with the blue tabs.
+- Preserved principal type and directory/application scopes in exported findings, and restored connection details when session history is empty.
+- Updated the script organization and public documentation for the current reporting workflows.
+- Suitable installed audit modules load automatically; installing missing modules still requires approval.
+- Replaced role-access jargon in on-screen service names and messages; existing export identifiers and worksheet names remain unchanged.
 
 ### 1.7 — 2026-12-01
 
@@ -65,7 +90,7 @@ Within **Cross-service Permission Audit**, use these subsection groups:
 | Group | Review focus |
 | --- | --- |
 | Shared helpers; group discovery and access paths | Report row shape, read retries, connection records, Graph consent, complete PIM inventory and parent-group traversal. |
-| Service collectors and connections | Named boundaries for Entra/application roles, Azure connection/paging and scope/RBAC inventory, Exchange/Purview connection verification, Purview compliance, Exchange, Defender/Cloud PC, Intune, Fabric, endpoint/web helpers, DevOps, Purview Data Map, SharePoint, Teams and Power Platform. |
+| Service collectors and connections | Named boundaries for Entra/application roles, Azure connection/paging and scope/role inventory, Exchange/Purview connection verification, Purview compliance, Exchange, Defender/Cloud PC, Intune, Fabric, endpoint/web helpers, DevOps, Purview Data Map, SharePoint, Teams and Power Platform. |
 | Selected-service module prerequisites | Required-module mapping, installed/loaded status, explicit setup approval and installation/loading. |
 | Audit progress and live results; background audit runspace | Worker/UI message forwarding, live results, runspace creation/reuse and pipeline disposal. |
 | Audit data collection and service dispatch | Inventory, selected/unselected service coverage, per-service boundaries and diagnostics snapshots. |
@@ -83,9 +108,12 @@ Function names use PowerShell-approved verbs. The group-type selection handler i
 - Use the existing header/footer format for new logical sections, with divider widths determined by nesting depth as shown above. Match both dividers around each marker and use the same width for its corresponding header/footer. Leave two blank lines between completed sections and between consecutive function definitions. Preserve existing function/variable names, comments, section boundaries and execution order unless a requested behavior change requires otherwise.
 - Trace a GUI action from its event handler to its workflow, validation/consent, Graph or service calls, audit logging, error handling and exported results. Distinguish read-only collectors from group creation, PIM policy changes and member add/remove actions.
 - For a service change, review its module requirements, Graph scopes, tenant/endpoint verification, collector, coverage limits and export diagnostics together. Update the in-app help and this README if operator behavior changes.
+- Before sharing, inspect scripts, tests, screenshots and generated artifacts for tenant-specific identifiers and sensitive data. Never publish real logs or reports without review and redaction.
 - Run the existing offline tests in Windows PowerShell 5.1/STA. [Startup.Tests.ps1](tests/Startup.Tests.ps1) checks that section markers are balanced, divider widths match nesting depth, functions remain together and main-window click/lifecycle handlers remain in their event block. The other suites cover diagnostics, assignment reports, permission audits and GUI layout. Offline tests do not replace live tenant validation.
 
 ## GUI examples
+
+These screenshots illustrate the layout; button colors and labels may differ from the current version.
 
 ### Create one group
 
@@ -199,7 +227,7 @@ The guide groups instructions by task and adds spacing between steps and bullet 
 Before creating or modifying groups, connect the application to Microsoft Entra.
  
 1. Review the **Audit log** location shown at the bottom of the window.
-2. If you want to store the log somewhere else, select **Browse** and choose another folder and `.log` file name.
+2. To change it, type an absolute `.log` path and press Enter or leave the field, or select **Browse**.
 3. Select **Connect / Login**.
 4. Sign in using the account that will create or manage the groups.
 5. If prompted, grant or request administrator consent for the required Microsoft Graph permissions.
@@ -225,27 +253,27 @@ When you are finished using the tool, select **Disconnect**.
 
 Connect to Microsoft Graph and open **Assignments**:
 
-1. Under **One group**, enter an exact group display name or object ID and select **Query one group** to see current eligible member and owner assignments. The group must be a cloud-only, role-assignable security group with assigned membership. Use the object ID if names are duplicated.
-2. Under **All groups (read-only)**, select **Query all eligible** to find current eligible assignments across role-assignable groups.
-3. Select **Scan permanent active** to find permanent PIM active member assignments and review direct members.
+1. Under **One group**, enter an exact group display name or object ID and select **Query one group** to see current eligible member and owner assignments. Cloud-only security and Microsoft 365 groups with assigned membership are supported. Use the object ID if names are duplicated.
+2. Under **All groups (read-only)**, select **Query all eligible** to scan PIM-managed and role-assignable groups for eligible members/owners and group-assigned directory roles.
+3. Select **Scan permanent active** to scan PIM-managed groups for permanent eligibility, permanent active member assignments and direct-member candidates.
 4. Select **Query Entra roles** to list active and eligible Microsoft Entra directory roles assigned directly to each role-assignable group. The table shows only **Group name** and **Role assigned to group**; the export retains role IDs, scopes, and eligibility state.
-5. Review the table and select **Export results** to save findings. Excel (`.xlsx`) is the default when ImportExcel is installed; otherwise CSV is the default. Choose either format in the save dialog. Standard assignment reports and bulk templates use table style **Light20**. Suggested filenames include the completed report type after `YYYY-MM-DD_HHmm-`: `all-eligible`, `all-permanent`, `one-group-eligible`, or `entra-roles`, followed by `-PIM-Assignment-Report`. Values that could be interpreted as spreadsheet formulas are prefixed with an apostrophe in both formats.
+5. Review the table and select **Export results** to save findings. Excel (`.xlsx`) is the default when ImportExcel is installed; otherwise CSV is the default. Choose either format in the save dialog. Standard assignment reports and bulk templates use table style **Light20**. Suggested filenames include the completed report type after `yyyy-MM-dd_HHmm-`: `all-eligible`, `all-permanent`, `one-group-eligible`, or `entra-roles`, followed by `-PIM-Assignment-Report`. Values that could be interpreted as spreadsheet formulas are prefixed with an apostrophe in both formats.
 
-The all-groups eligible report omits PrincipalId and PrincipalType from both the table and export. Names or UPNs may be blank when Graph does not return them; query the group individually to see the principal ID.
+The all-groups eligible grid hides principal ID and type; exports retain them and the role scope fields. Names or UPNs may be blank when Graph does not return them.
 
-All-group scans include **all role-assignable groups**, whether or not they have been onboarded to PIM; PIM-managed groups that are not role-assignable are excluded. Eligible group principals, if returned by Graph, are listed as principals rather than expanded into their members. Results are a point-in-time view, not a continuous audit, and changes or Graph replication during a scan can affect results. A failed scan clears its partial results and reports the error.
+The eligible scan combines all PIM-managed groups with all role-assignable groups, including groups not onboarded to PIM. The permanent scan discovers PIM-managed groups; the Entra roles scan covers role-assignable groups. Discovery uses a beta API and requires confirmation and additional read consent. Eligible members can appear once per group role; owner eligibility does not imply inherited directory-role access. Role and membership schedules are separate. Eligible group principals are not expanded. Results are point-in-time views, not user-effective-access certifications; a failed scan clears its partial results and reports the error.
 
-The permanent-active report covers membership, not ownership. **Permanent PIM active** means a current assigned (not activated) PIM membership instance with no end date. Other direct members are labeled **verify permanence**: group membership alone does not establish whether access is permanent. A member with a temporary PIM assignment is labeled separately because a concurrent direct assignment cannot be ruled out. Verify all candidates in Entra before taking action. Indirect or nested memberships are not evaluated. The scan uses the Graph beta group-members endpoint because the v1.0 endpoint can omit service principals.
+The permanent-active report includes permanent eligibility and covers active membership, not ownership. **Permanent PIM eligible** is not active membership. **Permanent PIM active** means a current assigned (not activated) PIM membership instance with no end date. Other direct members are labeled **verify permanence**: group membership alone does not establish whether access is permanent. A member with a temporary PIM assignment is labeled separately because a concurrent direct assignment cannot be ruled out. Verify all candidates in Entra before taking action. Indirect or nested memberships are not evaluated. The scan uses the Graph beta group-members endpoint because the v1.0 endpoint can omit service principals.
 
 The permanent scan requires the delegated `PrivilegedAssignmentSchedule.Read.AzureADGroup` permission (or its ReadWrite equivalent) and a suitable Entra role, such as directory-scoped Global Reader or Privileged Role Administrator for role-assignable groups. If the permission is missing, the scan offers to reconnect and request consent; an administrator may need to grant it. Other existing operations do not require this additional scope. Reports and exports contain potentially sensitive directory data; store and share them appropriately.
 
-The Entra role report reads provisioned active directory role assignments and returned eligible role schedule instances, including custom roles and scoped assignments. Future and expired eligibility are labeled separately; eligibility is not active access. It does not evaluate users' access through other paths, Azure resource RBAC, or service-specific RBAC. A role assigned to a group is not proof that a particular eligible group member currently has the role. Graph provisioning and replication may delay results. The report requests delegated `RoleManagement.Read.Directory` and `RoleEligibilitySchedule.Read.Directory` only when needed; administrator consent and an appropriate directory role, such as Global Reader, may be required. Failed scans do not display partial results.
+The Entra role report reads provisioned active directory role assignments and returned eligible role schedule instances, including custom roles and scoped assignments. Future and expired eligibility are labeled separately; eligibility is not active access. It does not evaluate users' access through other paths, Azure resource roles, or service-specific roles. A role assigned to a group is not proof that a particular eligible group member currently has the role. Graph provisioning and replication may delay results. The report requests delegated `RoleManagement.Read.Directory` and `RoleEligibilitySchedule.Read.Directory` only when needed; administrator consent and an appropriate directory role, such as Global Reader, may be required. Failed scans do not display partial results.
 
 ### Report diagnostics
 
-Exports preserve the connection snapshot and API requests from the completed report, even if the connection changes before export:
+Exports include session-wide connection and API diagnostics, including earlier scans and failed requests. The completed report's connection snapshot remains available separately:
 
-- **Excel:** the existing **Assignments** worksheet remains unchanged. **Connection** contains the connection snapshot, report type, and completion time. **API requests** contains each recorded request's UTC time, HTTP method, URL, outcome, and HTTP status when returned. All tables use **Light20**.
+- **Excel:** each assignment report has a report-specific worksheet. **Connection** contains recorded connection details, report type, and completion time. **API requests** contains request context, UTC time, method, URL, outcome, and HTTP status when returned. Assignment tables use **Light20**.
 - **CSV:** report columns remain unchanged. A companion file named `<report-name>-diagnostics.json` contains the connection snapshot and API requests. An existing companion file requires overwrite confirmation. If the report saves but the companion cannot be published, the GUI reports the partial export explicitly.
 
 Graph requests made by the script are also written to the activity/audit log. API diagnostics exclude request bodies, headers, and credentials, and redact pagination tokens. URLs can still contain group names, object IDs, and UPNs; treat these files as sensitive directory data and redact them before sharing publicly. SDK-internal retries and token acquisition are not separately traced. A completed request does not prove completed PIM provisioning; verify request status and Entra audit logs.
@@ -259,23 +287,23 @@ Use this report to discover assignments outside Entra directory roles. For examp
 #### Running the audit
 
 1. Connect to Graph, then open **Permission audit**.
-2. Select services. All fourteen services are available in **three columns** at the default window size; scroll horizontally if the window is too narrow. All services start unchecked; select only the collectors and scopes you need. **SharePoint, Teams, Fabric / Power BI workspaces, Azure DevOps and Purview Data Map / catalog** require explicit selection because they query individual sites, containers, workspaces, organizations or governance endpoints. Directory/service RBAC and application roles appear first, followed by the adjacent Fabric/Teams scope collectors, then the three URL-required collectors. The results area is smaller to make room for the selections and configuration; smaller windows retain configuration scrolling.
+2. Select services. All fourteen services are available in **three columns** at the default window size; scroll horizontally if the window is too narrow. All services start unchecked; select only the collectors and scopes you need. **SharePoint, Teams, Fabric / Power BI workspaces, Azure DevOps and Purview Data Map / catalog** require explicit selection because they query individual sites, containers, workspaces, organizations or governance endpoints. Directory/service roles and application roles appear first, followed by the adjacent Fabric/Teams scope collectors, then the three URL-required collectors. The results area is smaller to make room for the selections and configuration; smaller windows retain configuration scrolling.
 3. Enter the SharePoint admin URL when selecting SharePoint. Enter **DevOps organization URLs** such as `https://dev.azure.com/organization` and **Purview governance URLs** such as `https://account.purview.azure.com` or the documented new-portal endpoint `https://api.purview-service.microsoft.com` when selecting those services. Separate multiple URLs with semicolons. Only supplied organizations/accounts are queried; endpoints are not guessed. Missing or inaccessible endpoints produce coverage errors without blocking independent services.
-4. Select **Run Selected Queries** and review the confirmation. PIM-group discovery, Defender and Cloud PC use **Microsoft Graph beta**; DevOps Graph, Purview metadata policies and Power Platform admin-center RBAC include **preview** APIs. These APIs can change; Graph beta is not production-supported.
-5. Review the selected-service module check. If modules are missing, too old or not loaded in the audit runspace, a confirmation lists the required modules and their status. Approve to install missing modules from **PSGallery** for **CurrentUser** and load them; decline to cancel before collection. Suitable installed versions are reused, not updated. Installation needs internet access and may require repository/NuGet confirmation in the PowerShell host; repository trust and execution policy are not changed. Installation/loading runs in the background audit runspace. Obtain additional Graph consent and complete service sign-ins when prompted. No modules are installed without this approval, no roles are granted, and the audit does not elevate Azure root access or add SharePoint site administrators.
-6. Review **Group**, **Assignment**, and especially **Coverage** records, then select **Export Audit**.
+4. Select **Run Selected Queries** and review the confirmation. PIM-group discovery, Defender and Cloud PC use **Microsoft Graph beta**; DevOps Graph, Purview metadata policies and Power Platform admin-center role assignments include **preview** APIs. These APIs can change; Graph beta is not production-supported.
+5. Review the selected-service module check. If modules are missing or too old, a confirmation lists their status. Approve to install missing modules from **PSGallery** for **CurrentUser**; decline to cancel before collection. Suitable installed modules are loaded automatically and not updated. Installation needs internet access and may require repository/NuGet confirmation in the PowerShell host; repository trust and execution policy are not changed. Installation/loading runs in the background audit runspace. Obtain additional Graph consent and complete service sign-ins when prompted. No modules are installed without approval, no roles are granted, and the audit does not elevate Azure root access or add SharePoint site administrators.
+6. Review **Group**, **Assignment**, and especially **Coverage** records, then select **Export | Append Audit**.
 
 The audit runs in a dedicated background PowerShell runspace, so the main window can be moved or minimized while service calls and sign-in prompts are waiting. Verified group and assignment rows appear in the live results grid as collection proceeds. Sign-in windows are not held behind an always-on-top main window. Connection changes and other operations are disabled until collection finishes; closing the application is also blocked while an audit is running. Progress and service messages are forwarded to the GUI activity log.
 
-The **PIM group inventory** rows only confirm which groups were discovered; they do not represent assigned access. Select each service whose assignments you want included—for example, select **Microsoft Purview compliance RBAC** to collect Purview role-group assignments. The on-screen multi-service audit retains service, state, scope, and coverage details. The exported **Assignments** worksheet or CSV has three columns: **GroupName**, **Dashboard/Portal**, and **RoleAssignment**. Each role/access assignment has its own row, with the group name repeated instead of concatenating assignments. Entra directory roles appear under **Microsoft Entra**, Azure resource roles under **Azure IAM**, and Purview compliance roles under **Purview**. Excel keeps service coverage in a separate **Coverage** worksheet; CSV includes coverage in its diagnostics JSON companion.
+The **PIM group inventory** rows only confirm which groups were discovered; they do not represent assigned access. Select each service whose assignments you want included—for example, select **Microsoft Purview compliance roles** to collect Purview role-group assignments. The live results show a group/portal/role summary; export the report for detailed findings and coverage. The exported **PIM-Group-Assignments** worksheet or CSV starts with **GroupName**, **Dashboard/Portal**, and **RoleAssignment**; Azure selection adds a summary column. Each role/access assignment has its own row. Excel keeps coverage in a separate **Coverage** worksheet and includes selected-service worksheets; CSV includes coverage and service findings in its diagnostics JSON companion. Export service identifiers and worksheet names retain their existing terminology for compatibility.
 
 The optional collectors have **bold Scope or URL labels**, without brackets or parentheses; service names retain their normal font. **Scope** groups Fabric and Teams together for auto-discovered workspaces/containers, with no URL input. **URL** groups SharePoint, DevOps and Purview together for scopes requiring endpoint URLs. The legend also uses bold **Scope** and **URL** labels, with normal-weight descriptions on separate lines. Labels remain visible when checked and do not change service identifiers in queries or exports. Click a checkbox, its bold label or its service name to toggle it; keyboard users can Tab between checkboxes and use Space.
 
-Entra **role-assignable** (`isAssignableToRole`) is not the same as a security group being eligible for a service's RBAC assignment. Intune and other services can grant their own roles to groups without that Entra flag. This audit includes all discovered PIM-managed groups and matches actual principal IDs rather than inferring permissions from group names.
+Entra **role-assignable** (`isAssignableToRole`) is not the same as a security group being eligible for a service role assignment. Intune and other services can grant their own roles to groups without that Entra flag. This audit includes all discovered PIM-managed groups and matches actual principal IDs rather than inferring permissions from group names.
 
 PIM discovery reads `/beta/identityGovernance/privilegedAccess/group/resources` and resolves each returned group by object ID. It includes onboarded groups with no current eligible members and is not restricted to names beginning with `PIM-`. If discovery, group resolution, or parent-group enumeration fails, no report is published: a partial group inventory cannot establish the requested scope.
 
-Current parent-group relationships are traversed with cycle protection. A representative shortest object-ID path is retained for each group/principal pair. Parent paths are used only in collectors that support them, such as Azure RBAC and SharePoint security-group claims. Enterprise app roles and Purview/Defender/Power Platform group grants are **not** assumed to cascade through nesting. Eligible membership is not traversed as if it were active membership.
+Current parent-group relationships are traversed with cycle protection. A representative shortest object-ID path is retained for each group/principal pair. Parent paths are used only in collectors that support them, such as Azure role assignments and SharePoint security-group claims. Enterprise app roles and Purview/Defender/Power Platform group grants are **not** assumed to cascade through nesting. Eligible membership is not traversed as if it were active membership.
 
 #### Connections and prerequisites
 
@@ -288,11 +316,11 @@ The audit requires the same Windows PowerShell 5.1/STA host as the GUI. It suppo
 | Group discovery and application assignments | Graph delegated `PrivilegedAccess.Read.AzureADGroup` and `Directory.Read.All`, administrator consent, and service-supported directory read privileges. |
 | Entra roles | Graph `RoleManagement.Read.Directory` and `RoleEligibilitySchedule.Read.Directory`, with a supported directory role. |
 | Intune | Graph `DeviceManagementRBAC.Read.All`, administrator consent and supported Intune read privileges; the tenant needs an active Intune license. |
-| Windows 365 / Cloud PC | Graph `CloudPC.Read.All`, administrator consent and supported Cloud PC RBAC read privileges. |
-| Azure / Power Platform | **Az.Accounts**, plus **Az.Resources** for Azure resource RBAC only. Azure sign-in is targeted to the Graph tenant with process-scoped context. Azure requires read access to management groups, subscriptions, role assignments and role definitions. Power Platform uses an audience-specific token and requires API consent and a supported Power Platform administrative/read role. |
+| Windows 365 / Cloud PC | Graph `CloudPC.Read.All`, administrator consent and supported Cloud PC role read privileges. |
+| Azure / Power Platform | **Az.Accounts**, plus **Az.Resources** for Azure resource roles only. Azure sign-in is targeted to the Graph tenant with process-scoped context. Azure requires read access to management groups, subscriptions, role assignments and role definitions. Power Platform uses an audience-specific token and requires API consent and a supported Power Platform administrative/read role. |
 | Purview / Exchange | Installed **ExchangeOnlineManagement 3.2.0 or later**, with permission to read role groups/members; Exchange also requires management-role-assignment queries. Purview role management generally requires its **Role Management** permission. Entra Global Reader alone does not guarantee these cmdlets are available. |
 | SharePoint | Installed **Microsoft.Online.SharePoint.PowerShell**, Graph `Sites.Read.All` to verify the admin endpoint, SharePoint admin access, and the site permissions required by `Get-SPOSiteGroup` / `Get-SPOUser`. No administrator access is added by the script. |
-| Defender | Graph `RoleManagement.Read.Defender` and the corresponding Defender permissions for unified RBAC. |
+| Defender | Graph `RoleManagement.Read.Defender` and the corresponding Defender permissions for unified roles. |
 | Fabric / Power BI | Installed **MicrosoftPowerBIMgmt.Profile** and **MicrosoftPowerBIMgmt.Workspaces**, interactive public-cloud sign-in to the Graph tenant, and Fabric administrator access. Workspace-user admin calls require delegated `Tenant.Read.All` or `Tenant.ReadWrite.All` and are limited by Microsoft to **200 requests per hour**; throttled workspaces are recorded as not audited. |
 | Azure DevOps | Installed **Az.Accounts**, supplied `https://dev.azure.com/organization` URLs, Entra-backed organization access and permission to read Graph identities/memberships and the relevant namespace ACLs. Uses an Azure DevOps audience token, not a PAT. |
 | Purview Data Map / catalog | Installed **Az.Accounts**, supplied governance endpoints and collection-policy read access (the documented policy workflow requires **Collection Admin**). Uses a Purview audience token. Network restrictions or unsupported account/portal policy APIs produce explicit coverage failures. |
@@ -306,7 +334,7 @@ Fabric checks the tenant ID returned by the Power BI sign-in profile before quer
 
 Additional service sessions remain open in the current PowerShell process. **Disconnect** closes Graph only. Run the GUI in a dedicated PowerShell process and close that process when finished; existing unrelated sessions are not disconnected.
 
-Azure sign-in disables the interactive subscription picker at **Process** scope when the installed Az.Accounts supports `LoginExperienceV2`. It does not change your saved user configuration or limit collection to a default subscription. Azure RBAC collection enumerates the tenants and subscriptions visible to the signed-in account, plus visible management-group/root scopes. Azure IAM inventory can therefore include assignments from other visible tenants; only assignments in the Graph tenant are matched to discovered PIM groups. Access failures remain explicit coverage records.
+Azure sign-in disables the interactive subscription picker at **Process** scope when the installed Az.Accounts supports `LoginExperienceV2`. It does not change your saved user configuration or limit collection to a default subscription. Azure role collection enumerates the tenants and subscriptions visible to the signed-in account, plus visible management-group/root scopes. Azure IAM inventory can therefore include assignments from other visible tenants; only assignments in the Graph tenant are matched to discovered PIM groups. Access failures remain explicit coverage records.
 
 #### Coverage and limitations
 
@@ -317,19 +345,19 @@ This is an **assignment discovery audit**, not a certification of every permissi
 | Entra | Direct provisioned active directory roles and returned eligible role instances, with actual directory/application scopes. | Eligibility is labeled separately; it is not active access. Users' activation and service-specific implications of directory roles are not calculated. |
 | Azure | Role assignments at Azure root `/`, tenant root management group, visible management groups and visible subscriptions, including returned resource-group/resource assignments and ancestors. Role names, IDs, original scopes, conditions and supported parent-group paths are retained; repeated inherited assignments are deduplicated. | No automatic root elevation. Deny assignments, role eligibility schedules, data-plane ACLs and condition evaluation are excluded. Descendant scope inheritance is described, not expanded into a row for every resource. Visibility does not prove all subscriptions were enumerated. |
 | Intune | Direct role member-group assignments from the stable device-management API, resolved role definitions and resource-scope group IDs. | Resource-scope groups identify managed objects, not administrators. Missing scopes remain unknown; scope tags, nested-group implications, licensing and Entra-derived access are not computed. |
-| Windows 365 / Cloud PC | Beta Cloud PC RBAC provider roles and multiple-principal assignments, preserving directory/application scope IDs. | Intune roles, Entra-derived access, provisioning group assignments, eligibility and nested-group access are not inferred. |
+| Windows 365 / Cloud PC | Beta Cloud PC provider roles and multiple-principal assignments, preserving directory/application scope IDs. | Intune roles, Entra-derived access, provisioning group assignments, eligibility and nested-group access are not inferred. |
 | Purview | Direct security-group membership in compliance role groups and each role currently listed in those groups. Available administrative-unit scope information is retained. | Scope and temporary assignment expiration may require portal verification; missing scope is **not** replaced with tenant-wide access. Data Map/catalog ACLs, solution-specific grants, cases and Entra-derived authorizations are not expanded. |
-| Exchange | Management role assignments directly to mail-enabled security groups and through matching Exchange role-group membership, including supported parent groups, returned read/write/custom scopes and disabled state. | Mailbox/folder permissions, role-assignment policies and application RBAC are excluded. Delegating assignments are not automatically interpreted as permission to perform the underlying operation. |
+| Exchange | Management role assignments directly to mail-enabled security groups and through matching Exchange role-group membership, including supported parent groups, returned read/write/custom scopes and disabled state. | Mailbox/folder permissions, role-assignment policies and application role-based access are excluded. Delegating assignments are not automatically interpreted as permission to perform the underlying operation. |
 | Enterprise applications | Direct group app-role assignments with resolved application and role names. The zero app-role ID is labeled default access. | Nested groups do not inherit these assignments; application-internal ACLs, delegated OAuth consent and service-principal API permissions are different mechanisms and are not collected. |
 | SharePoint | Matching tenant security-group claims inside SharePoint site groups and returned permission levels, per visible site collection. | Direct web permissions, subsites, lists/items, sharing links, site administrators, Microsoft 365 group claims, OneDrive and additional geo endpoints are outside this collector. Presence in a site's user-information list is not treated as permission. |
-| Teams | PIM-managed Microsoft 365 groups that back teams. | These are labeled **container relationships, not RBAC grants**. Team and private/shared channel access belong to active individual members/owners and are not evaluated. Group policy assignments configure behavior; they are not permission grants. |
-| Power Platform | Preview admin-center RBAC assignments and role definitions returned by the Authorization API, retaining original scope. | Dataverse team/security roles, app/flow sharing, environment security-group gates and legacy environment roles are excluded. If an API response lacks principal/scope identity, the collector fails explicitly rather than guessing. |
-| Defender | Preview unified RBAC roles and assignments, including multiple principals and directory/application scopes. | Workload activation, nested-group semantics, legacy Defender workload-specific RBAC and device-group configuration are not evaluated. |
+| Teams | PIM-managed Microsoft 365 groups that back teams. | These are container relationships, not role grants. Team and private/shared channel access belong to active individual members/owners and are not evaluated. Group policy assignments configure behavior; they are not permission grants. |
+| Power Platform | Preview admin-center role assignments and definitions returned by the Authorization API, retaining original scope. | Dataverse team/security roles, app/flow sharing, environment security-group gates and legacy environment roles are excluded. If an API response lacks principal/scope identity, the collector fails explicitly rather than guessing. |
+| Defender | Preview unified roles and assignments, including multiple principals and directory/application scopes. | Workload activation, nested-group semantics, legacy Defender workload-specific roles and device-group configuration are not evaluated. |
 | Fabric / Power BI | Organization-wide workspace enumeration and each accessible workspace's admin-user API, matching group object IDs to Admin/Member/Contributor/Viewer or returned None access. | Workspace roles only: item sharing, app audiences, semantic-model/RLS roles, capacity administration, tenant settings and nested-group effective access are excluded. None is not a grant. |
 | Azure DevOps | Entra-origin groups, Azure DevOps parent-group paths, legacy security identity descriptors and visible namespace ACLs. Namespace actions decode allow/deny bits; original scope tokens, inheritance flags and returned extended information are retained. | Only supplied organizations; no PAT required. Raw ACL scopes are not expanded into resource inheritance or a computed per-user effective-access verdict. Access levels, licenses and organization tenant binding require separate verification. |
-| Purview Data Map / catalog | Metadata roles and direct positive collection-policy principal/group clauses, retaining DNF branch conditions, role IDs and collection scope. Account endpoints use the documented `2021-07-01-preview` API; the new-portal endpoint uses its documented `2021-07-01` paths. | **Policy-observed bindings**, not evaluated authorization decisions. Inherited references, nested groups and arbitrary policy decision rules are not expanded; Unified Catalog domain/product permissions and source-system data access are not included. This is separate from Purview compliance RBAC and the account's Azure IAM. |
+| Purview Data Map / catalog | Metadata roles and direct positive collection-policy principal/group clauses, retaining DNF branch conditions, role IDs and collection scope. Account endpoints use the documented `2021-07-01-preview` API; the new-portal endpoint uses its documented `2021-07-01` paths. | **Policy-observed bindings**, not evaluated authorization decisions. Inherited references, nested groups and arbitrary policy decision rules are not expanded; Unified Catalog domain/product permissions and source-system data access are not included. This is separate from Purview compliance roles and the account's Azure IAM. |
 
-Every queried service has a **Partial** boundary record describing its exclusions, even when its queries succeed. Unchecked services have explicit **Not selected** coverage records: their permissions were not queried. For example, Exchange Online RBAC does not substitute for **Microsoft Purview compliance RBAC**; select Purview to read membership in **Purview Administrators** and other compliance role groups. **Collected** scope records establish only that the particular query completed. **Not audited** means a service/scope failed or could not be queried; it does not mean no permissions exist. Successful Azure scopes, SharePoint sites, Fabric workspaces and DevOps namespaces/organizations are retained with explicit failed-scope records. Purview governance preserves completed endpoints, but discards incomplete findings within a failed endpoint. Other collectors discard their incomplete service findings on failure. Independent services continue.
+Every queried service has a **Partial** boundary record describing its exclusions, even when its queries succeed. Unchecked services have explicit **Not selected** coverage records: their permissions were not queried. For example, Exchange Online roles do not substitute for **Microsoft Purview compliance roles**; select Purview to read membership in **Purview Administrators** and other compliance role groups. **Collected** scope records establish only that the particular query completed. **Not audited** means a service/scope failed or could not be queried; it does not mean no permissions exist. Successful Azure scopes, SharePoint sites, Fabric workspaces and DevOps namespaces/organizations are retained with explicit failed-scope records. Purview governance preserves completed endpoints, but discards incomplete findings within a failed endpoint. Other collectors discard their incomplete service findings on failure. Independent services continue.
 
 Official API references: [Intune role assignments](https://learn.microsoft.com/en-us/graph/api/intune-rbac-deviceandappmanagementroleassignment-list?view=graph-rest-1.0), [Cloud PC multiple-principal roles](https://learn.microsoft.com/en-us/graph/api/rbacapplicationmultiple-list-roleassignments?view=graph-rest-beta), [Fabric workspace users](https://learn.microsoft.com/en-us/rest/api/power-bi/admin/groups-get-group-users-as-admin), [DevOps identity descriptor resolution](https://learn.microsoft.com/en-us/rest/api/azure/devops/ims/identities/read-identities?view=azure-devops-rest-7.1), and [Purview collection policies](https://learn.microsoft.com/en-us/purview/legacy/tutorial-metadata-policy-collections-apis).
 
@@ -337,15 +365,17 @@ Group records ensure that PIM-managed groups without matching assignments remain
 
 #### Audit exports and validation
 
-Exports default to **`C:\Scripts`** (created if needed) and **`yyyy-MM-dd_HHmm-PIM-Cross-Service-Permission-Audit`**. The save dialog confirms overwrites. Excel is preferred when ImportExcel is installed; CSV remains available without it. New audit workbooks use **Light21**; legacy assignment exports retain their existing **Light20** styling.
+Exports default to **`C:\Scripts`** (created if needed) and **`yyyy-MM-dd_HHmm-PIM-Cross-Service-Permission-Audit`**. Type or browse for a destination, then select **Export | Append Audit** after an assignment query or audit. Excel is preferred when ImportExcel is installed; CSV remains available without it. Audit workbooks use **Light21**; standalone assignment exports use **Light20**.
 
-When Azure resource RBAC is selected, the **Assignments** worksheet and CSV include an **Azure IAM Assignments** summary column. Excel also adds a separate **Azure IAM Assignments** worksheet with complete returned assignment details. If an Azure summary exceeds Excel's 32,767-character cell limit, use CSV so the complete summary and diagnostics inventory are retained. A PIM name match is unverified unless Graph object-ID matching succeeds.
+For an existing XLSX, **Yes** appends or updates current scan sheets, **No** replaces the workbook, and **Cancel** leaves it unchanged. Append requires a matching verified tenant and an unlocked workbook. CSV and its diagnostics companion support confirmed replacement only. Assignment scans are separate snapshots with scan times; rerun each query to include it. Assignment changes and Graph reconnect/disconnect clear saved assignment scans. The combined permanent worksheet excludes permanent eligibility, which belongs in the eligible worksheet.
 
-When Microsoft Purview compliance RBAC is selected, Excel adds a separate **Purview Roles** worksheet listing role groups, members, roles, role-group GUIDs, directory IDs and PIM group match status. CSV includes the Purview inventory in the diagnostics JSON companion.
+When Azure resource roles are selected, the **PIM-Group-Assignments** worksheet and CSV include an **Azure IAM Assignments** summary column. Excel also adds a separate **Azure IAM Assignments** worksheet with complete returned assignment details. If an Azure summary exceeds Excel's 32,767-character cell limit, use CSV so the complete summary and diagnostics inventory are retained. A PIM name match is unverified unless Graph object-ID matching succeeds.
 
-When Microsoft Intune RBAC is selected, Excel adds an **Intune Roles** worksheet with returned roles, assignments, members, scopes, scope tags and group-match status. CSV includes the Intune inventory in the diagnostics JSON companion.
+When Microsoft Purview compliance roles are selected, Excel adds a separate **Purview Roles** worksheet listing role groups, members, roles, role-group GUIDs, directory IDs and PIM group match status. CSV includes the Purview inventory in the diagnostics JSON companion.
 
-The **Assignments** sheet or CSV has exactly three columns: **GroupName**, **Dashboard/Portal**, and **RoleAssignment**. Each distinct dashboard/role combination is a separate row for the group; assignments are not pipe-delimited. Purview role-group memberships and their contained roles are listed individually. Eligibility, allow/deny and disabled labels are retained, as are scoped Entra and Azure resource role scopes. Groups with no matching assignments remain listed with blank portal and role cells; this does not certify no access. Excel keeps **Coverage** separate and includes connection/API diagnostics plus available service-connection snapshots. CSV includes its `-diagnostics.json` companion with coverage and service connections. The detailed findings and coverage remain visible in the on-screen audit grid.
+When Microsoft Intune roles are selected, Excel adds an **Intune Roles** worksheet with returned roles, assignments, members, scopes, scope tags and group-match status. CSV includes the Intune inventory in the diagnostics JSON companion.
+
+The summary starts with **GroupName**, **Dashboard/Portal**, and **RoleAssignment**, plus the Azure summary column when selected. Each distinct dashboard/role combination is a separate row. Purview role-group memberships and their contained roles are listed individually. Eligibility, allow/deny and disabled labels are retained, as are scoped Entra and Azure resource role scopes. Groups with no matching assignments remain listed with blank portal and role cells; this does not certify no access. Excel keeps **Coverage** separate and includes connection/API diagnostics plus available service-connection snapshots. CSV includes its `-diagnostics.json` companion with coverage and service connections.
 
 Reports and diagnostics contain sensitive tenant data. Restrict access and follow your retention policy. Tokens, headers and credentials are not written to diagnostics.
 
@@ -384,14 +414,14 @@ PIM Group Manager keeps a local audit log of activity performed through the appl
 The default log is saved in the user's **Documents** folder with a name in this format:
  
 ```text
-YYYY-MM-DD_HHmm-PIM-Group-Manager.log
+yyyy-MM-dd_HHmm-PIM-Group-Manager.log
 ```
  
 If the default log already exists, new entries are appended. Sessions started during the same minute share the file; each entry includes a session ID. The log file is created when the application starts.
  
 ### Changing the Log Location
  
-Select **Browse** to choose another folder or `.log` file.
+Type an absolute `.log` path and press Enter or leave the field, or select **Browse** to choose a file.
  
 If you select an existing log file, the application will ask for confirmation before adding new entries. Existing log files are never intentionally overwritten.
  
@@ -497,8 +527,8 @@ Enter each user's UPN and separate multiple users with commas, semicolons, or ne
 Example:
  
 ```text
-user1@contoso.com;user2@contoso.com,
-user3@contoso.com
+user1@example.invalid;user2@example.invalid,
+user3@example.invalid
 ```
  
 These users are added as **PIM-eligible members**.
@@ -675,7 +705,7 @@ Eligible users can be entered in `EligibleMemberUPNs` and separated with semicol
 Example:
  
 ```text
-user1@contoso.com;user2@contoso.com
+user1@example.invalid;user2@example.invalid
 ```
  
 Leave `ActiveAssignmentDays` blank if you want to keep the maximum duration currently configured in the PIM policy.
